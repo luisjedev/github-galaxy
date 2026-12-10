@@ -1,3 +1,4 @@
+import { isMobileBrowser } from './browser-capabilities'
 import {
   selectVisualQuality,
   type VisualQuality,
@@ -40,18 +41,24 @@ function forcedQuality(): VisualQuality | null {
 
 export function readVisualSettings(): VisualSettings {
   const forced = forcedQuality()
+  const mobile = isMobileBrowser()
   const softwareRenderer = forced ? false : usesSoftwareRenderer()
   const quality = forced ?? selectVisualQuality({
     hardwareConcurrency: navigator.hardwareConcurrency,
     devicePixelRatio: window.devicePixelRatio,
     softwareRenderer,
+    mobile,
   })
   return {
     quality,
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    dpr: quality === 'normal'
-      ? [1, Math.min(2, window.devicePixelRatio)]
-      : [1, Math.min(1.5, window.devicePixelRatio)],
+    // Phones have 3x screens but mobile GPUs: cap the render resolution so the
+    // fill-rate heavy shaders and bloom stay smooth.
+    dpr: mobile
+      ? [1, Math.min(1.25, window.devicePixelRatio)]
+      : quality === 'normal'
+        ? [1, Math.min(2, window.devicePixelRatio)]
+        : [1, Math.min(1.5, window.devicePixelRatio)],
     cinematicEffects: !softwareRenderer,
   }
 }

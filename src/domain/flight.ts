@@ -19,6 +19,10 @@ export interface FlightInput {
   descend: boolean
   ascend: boolean
   turbo: boolean
+  // Analog axes from a touch joystick (-1..1). When present they replace the
+  // digital left/right and ascend/descend keys.
+  turnAxis?: number
+  altitudeAxis?: number
 }
 
 export interface InitialFlight {
@@ -56,6 +60,11 @@ const ALTITUDE_LIMIT = 40
 const MAX_BANK = 0.58
 const MAX_PITCH = 0.3
 const ATTITUDE_RESPONSE = 8
+
+function clampAxis(value: number | undefined): number | undefined {
+  if (value === undefined || Number.isNaN(value)) return undefined
+  return Math.max(-1, Math.min(1, value))
+}
 
 function approachZero(value: number, amount: number): number {
   if (value > 0) return Math.max(0, value - amount)
@@ -129,9 +138,10 @@ export function advanceFlight(
     -REVERSE_FLIGHT_SPEED,
     Math.min(turbo ? TURBO_FLIGHT_SPEED : NORMAL_FLIGHT_SPEED, speed),
   )
-  const turnDirection = Number(input.left) - Number(input.right)
+  const turnDirection = clampAxis(input.turnAxis) ?? Number(input.left) - Number(input.right)
   const heading = state.heading + turnDirection * TURN_SPEED * elapsed
-  const altitudeDirection = Number(input.ascend) - Number(input.descend)
+  const altitudeDirection =
+    clampAxis(input.altitudeAxis) ?? Number(input.ascend) - Number(input.descend)
   const hasThrustInput = input.forward !== input.reverse
   const altitudeChange = hasThrustInput ? altitudeDirection * ALTITUDE_SPEED * elapsed : 0
   const altitude = Math.max(

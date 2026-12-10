@@ -44,7 +44,8 @@ import {
   type ReactiveAudioState,
 } from './platform/procedural-audio'
 import { validateGitHubUsername } from './domain/github-username'
-import { readBrowserCapabilities } from './platform/browser-capabilities'
+import { prefersTouchControls, readBrowserCapabilities } from './platform/browser-capabilities'
+import { TouchControls } from './components/TouchControls'
 import { readVisualSettings } from './platform/visual-settings'
 import {
   GitHubRequestError,
@@ -74,6 +75,14 @@ const controls = [
   ['M', 'Abrir favoritos'],
   ['R', 'Volver al punto de entrada'],
   ['Esc', 'Pausa'],
+] as const
+
+const touchControlsGuide = [
+  ['Joystick', 'Girar · subir y bajar (abajo a la izquierda)'],
+  ['▲ / ▼', 'Acelerar · frenar / reversa'],
+  ['»', 'Turbo'],
+  ['❚❚', 'Pausa'],
+  ['◎', 'Cambiar cámara'],
 ] as const
 
 function Brand() {
@@ -134,26 +143,16 @@ function CreatorCredit({ variant }: { variant: 'home' | 'game' }) {
   )
 }
 
-function CompatibilityNotice({ reason }: { reason: 'mobile' | 'webgl' }) {
-  const isMobile = reason === 'mobile'
-
+function CompatibilityNotice() {
   return (
     <main className="centered-layout">
       <section className="glass-panel notice" role="alert" data-app-state="error">
         <Brand />
-        <div className="notice__icon" aria-hidden="true">
-          {isMobile ? '⌨' : '◌'}
-        </div>
+        <div className="notice__icon" aria-hidden="true">◌</div>
         <p className="eyebrow">Experiencia no compatible</p>
-        <h1>
-          {isMobile
-            ? 'GitGalaxy requiere un ordenador de escritorio y teclado'
-            : 'WebGL no está disponible en este navegador'}
-        </h1>
+        <h1>WebGL no está disponible en este navegador</h1>
         <p>
-          {isMobile
-            ? 'Este MVP está diseñado para pilotarse con teclado y no ofrece controles táctiles incompletos.'
-            : 'Actualiza tu navegador o activa la aceleración gráfica para explorar sistemas en GitGalaxy.'}
+          Actualiza tu navegador o activa la aceleración gráfica para explorar sistemas en GitGalaxy.
         </p>
       </section>
     </main>
@@ -167,6 +166,7 @@ function Menu({
   onExplore: (username: string) => void
   onExploreRandom: () => void
 }) {
+  const [touch] = useState(prefersTouchControls)
   const [username, setUsername] = useState('')
   const [validationError, setValidationError] = useState<string | null>(null)
 
@@ -247,10 +247,14 @@ function Menu({
 
       <aside className="controls-panel" aria-labelledby="controls-title">
         <p className="eyebrow">Antes de despegar</p>
-        <h2 id="controls-title">Pilota con tu teclado</h2>
-        <p>GitGalaxy es una experiencia de escritorio con teclado.</p>
+        <h2 id="controls-title">{touch ? 'Pilota con tus dedos' : 'Pilota con tu teclado'}</h2>
+        <p>
+          {touch
+            ? 'Gira el móvil en horizontal: joystick a la izquierda, impulso a la derecha.'
+            : 'GitGalaxy es una experiencia de escritorio con teclado.'}
+        </p>
         <dl>
-          {controls.map(([key, action]) => (
+          {(touch ? touchControlsGuide : controls).map(([key, action]) => (
             <div key={key}>
               <dt>{key}</dt>
               <dd>{action}</dd>
@@ -350,10 +354,15 @@ function Planet({ planet }: { planet: PlanetDescriptor }) {
 function CelestialCard({
   activeBody,
   system,
+  touch,
 }: {
   activeBody: ActiveCelestialBody
   system: GitHubSystem
+  touch: boolean
 }) {
+  const hint = touch
+    ? 'Toca el enlace para abrirlo en una pestaña nueva'
+    : 'Pulsa E para abrir en una pestaña nueva'
   if (activeBody.kind === 'star') {
     const { profile } = system
     const displayName = profile.name ?? profile.login
@@ -385,7 +394,7 @@ function CelestialCard({
         <a href={profile.html_url} target="_blank" rel="noreferrer noopener">
           Ver perfil en GitHub
         </a>
-        <p className="celestial-card__hint">Pulsa E para abrir en una pestaña nueva</p>
+        <p className="celestial-card__hint">{hint}</p>
       </aside>
     )
   }
@@ -436,7 +445,7 @@ function CelestialCard({
       <a href={repository.html_url} target="_blank" rel="noreferrer noopener">
         Ver repositorio en GitHub
       </a>
-      <p className="celestial-card__hint">Pulsa E para abrir en una pestaña nueva</p>
+      <p className="celestial-card__hint">{hint}</p>
     </aside>
   )
 }
@@ -700,6 +709,7 @@ function Exploration({
 }) {
   const { profile, ownRepositoryCount, planets, starAppearance, starSeed } = system
   const [visualSettings] = useState(readVisualSettings)
+  const [touchControls] = useState(prefersTouchControls)
   const orbitalVisual = useMemo(
     () => generateSystemOrbitalVisual(system, visualSettings.quality, STAR_RADIUS),
     [system, visualSettings.quality],
@@ -709,6 +719,7 @@ function Exploration({
   const [favoriteMenuFeedback, setFavoriteMenuFeedback] = useState<string | null>(null)
   const {
     experienceRef,
+    touchInput,
     flight,
     flightState,
     advanceFlightFrame,
@@ -810,7 +821,8 @@ function Exploration({
   return (
     <main
       ref={experienceRef}
-      className="system-layout"
+      className={`system-layout${touchControls ? ' system-layout--touch' : ''}`}
+      data-input-mode={touchControls ? 'touch' : 'keyboard'}
       data-app-state={paused ? 'pause' : 'exploration'}
       data-wormhole-phase={wormhole.phase}
       data-controls-locked={controlsBlocked}
@@ -1083,7 +1095,7 @@ function Exploration({
       </div>
 
       {activeBody && wormhole.phase === 'idle'
-        ? <CelestialCard activeBody={activeBody} system={system} />
+        ? <CelestialCard activeBody={activeBody} system={system} touch={touchControls} />
         : null}
 
       <output
@@ -1332,8 +1344,45 @@ function Exploration({
         </aside>
       ) : null}
 
+      {touchControls ? (
+        <>
+          <TouchControls
+            inputRef={touchInput}
+            hidden={controlsBlocked || favoritesOpen || teleportPhase !== 'idle'}
+          />
+          <div className="touch-actions" hidden={controlsBlocked || favoritesOpen}>
+            <button
+              type="button"
+              className="touch-action"
+              aria-label={cameraMode === 'third-person' ? 'Vista de cabina' : 'Vista exterior'}
+              disabled={teleportPhase !== 'idle'}
+              onClick={() =>
+                onCameraModeChange(cameraMode === 'third-person' ? 'first-person' : 'third-person')
+              }
+            >
+              <span aria-hidden="true">{cameraMode === 'third-person' ? '◎' : '◉'}</span>
+            </button>
+            <button
+              type="button"
+              className="touch-action"
+              aria-label="Pausar"
+              onClick={() => {
+                if (wormhole.phase === 'idle') onTogglePause()
+              }}
+            >
+              <span aria-hidden="true">❚❚</span>
+            </button>
+          </div>
+          <aside className="rotate-hint" role="status" aria-live="polite">
+            <span className="rotate-hint__icon" aria-hidden="true">⟳</span>
+            <strong>Gira el móvil en horizontal</strong>
+            <span>GitGalaxy se pilota en panorámico.</span>
+          </aside>
+        </>
+      ) : null}
+
       <div className="flight-corner">
-        <details className="flight-help" open>
+        <details className="flight-help" open hidden={touchControls}>
           <summary>Guía de vuelo</summary>
           <dl>
             {controls.map(([key, action]) => (
@@ -1733,7 +1782,7 @@ export default function App() {
       <div className="stars stars--near" aria-hidden="true" />
       <div className="stars stars--far" aria-hidden="true" />
       {compatibility.status === 'unsupported' ? (
-        <CompatibilityNotice reason={compatibility.reason} />
+        <CompatibilityNotice />
       ) : (
         <AppView
           audioState={audio.state}

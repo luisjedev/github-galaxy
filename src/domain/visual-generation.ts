@@ -11,6 +11,7 @@ export interface VisualCapabilities {
   hardwareConcurrency?: number
   devicePixelRatio?: number
   softwareRenderer?: boolean
+  mobile?: boolean
 }
 
 export interface StarVisualPoint {
@@ -212,7 +213,7 @@ function wrappedHue(hue: number): number {
 export function selectVisualQuality(capabilities: VisualCapabilities): VisualQuality {
   const cores = capabilities.hardwareConcurrency ?? 4
   const dpr = capabilities.devicePixelRatio ?? 1
-  return capabilities.softwareRenderer || cores <= 4 || dpr > 2 ? 'reduced' : 'normal'
+  return capabilities.softwareRenderer || capabilities.mobile || cores <= 4 || dpr > 2 ? 'reduced' : 'normal'
 }
 
 function generateStars(seed: number, quality: VisualQuality): StarVisualPoint[] {

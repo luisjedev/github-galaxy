@@ -1,20 +1,12 @@
 export type Compatibility =
   | { status: 'supported' }
-  | { status: 'unsupported'; reason: 'mobile' | 'webgl' }
+  | { status: 'unsupported'; reason: 'webgl' }
 
 export interface CompatibilityCapabilities {
-  isMobile: boolean
   hasWebGL: boolean
 }
 
-export function evaluateCompatibility({
-  isMobile,
-  hasWebGL,
-}: CompatibilityCapabilities): Compatibility {
-  if (isMobile) {
-    return { status: 'unsupported', reason: 'mobile' }
-  }
-
+export function evaluateCompatibility({ hasWebGL }: CompatibilityCapabilities): Compatibility {
   if (!hasWebGL) {
     return { status: 'unsupported', reason: 'webgl' }
   }

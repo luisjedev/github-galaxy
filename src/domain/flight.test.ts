@@ -118,6 +118,20 @@ describe('createInitialFlight', () => {
 })
 
 describe('advanceFlight', () => {
+  test('el joystick táctil gira e inclina de forma proporcional', () => {
+    const gentle = advanceFlight(idleState, input({ turnAxis: 0.25 }), 0.05)
+    const full = advanceFlight(idleState, input({ turnAxis: 1 }), 0.05)
+    const keyboard = advanceFlight(idleState, input({ left: true }), 0.05)
+
+    expect(gentle.heading).toBeGreaterThan(0)
+    expect(gentle.heading).toBeLessThan(full.heading)
+    expect(full.heading).toBeCloseTo(keyboard.heading)
+    expect(advanceRepeatedly(idleState, input({ turnAxis: 0.5 })).bank).toBeCloseTo(-0.29)
+
+    const climbing = advanceFlight(idleState, input({ forward: true, altitudeAxis: 1 }), 0.05)
+    expect(climbing.altitude).toBeGreaterThan(0)
+  })
+
   test('A gira a la izquierda y levanta el ala derecha; D hace lo contrario', () => {
     const left = advanceFlight(idleState, input({ left: true }), 0.05)
     const right = advanceFlight(idleState, input({ right: true }), 0.05)

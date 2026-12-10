@@ -2,12 +2,23 @@ import type { CompatibilityCapabilities } from '../domain/compatibility'
 
 const MOBILE_USER_AGENT = /Android|iPhone|iPad|iPod|IEMobile|Opera Mini/i
 
-function isMobileBrowser(): boolean {
+export function isMobileBrowser(): boolean {
   const userAgentData = navigator as Navigator & {
     userAgentData?: { mobile?: boolean }
   }
 
   return Boolean(userAgentData.userAgentData?.mobile) || MOBILE_USER_AGENT.test(navigator.userAgent)
+}
+
+// Touch controls are shown on devices whose main pointer is a finger. Desktop
+// laptops with touchscreens keep the keyboard experience.
+export function prefersTouchControls(): boolean {
+  try {
+    if (new URLSearchParams(window.location.search).get('touch') === '1') return true
+    return isMobileBrowser() || window.matchMedia('(hover: none) and (pointer: coarse)').matches
+  } catch {
+    return false
+  }
 }
 
 function supportsWebGL(): boolean {
@@ -25,7 +36,6 @@ function supportsWebGL(): boolean {
 
 export function readBrowserCapabilities(): CompatibilityCapabilities {
   return {
-    isMobile: isMobileBrowser(),
     hasWebGL: supportsWebGL(),
   }
 }
