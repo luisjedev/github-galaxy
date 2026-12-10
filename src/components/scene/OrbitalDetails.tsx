@@ -5,6 +5,7 @@ import {
   Color,
   DoubleSide,
   Group,
+  IcosahedronGeometry,
   InstancedMesh,
   MeshBasicMaterial,
   Object3D,
@@ -345,6 +346,50 @@ export function PlanetaryCompanions({
   )
 }
 
+// Lumpy asteroid mesh: an icosphere displaced by layered value noise, shared
+// by every rock instance (one draw call for the whole belt).
+let rockGeometry: IcosahedronGeometry | null = null
+function asteroidGeometry(): IcosahedronGeometry {
+  if (rockGeometry) return rockGeometry
+  const geometry = new IcosahedronGeometry(1, 2)
+  const position = geometry.getAttribute('position')
+  const vertex = new Vector3()
+  const lattice = (x: number, y: number, z: number) => {
+    const value = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453
+    return value - Math.floor(value)
+  }
+  const smooth = (x: number, y: number, z: number) => {
+    const ix = Math.floor(x)
+    const iy = Math.floor(y)
+    const iz = Math.floor(z)
+    const fx = x - ix
+    const fy = y - iy
+    const fz = z - iz
+    const ux = fx * fx * (3 - 2 * fx)
+    const uy = fy * fy * (3 - 2 * fy)
+    const uz = fz * fz * (3 - 2 * fz)
+    const mix = (a: number, b: number, t: number) => a + (b - a) * t
+    return mix(
+      mix(mix(lattice(ix, iy, iz), lattice(ix + 1, iy, iz), ux),
+        mix(lattice(ix, iy + 1, iz), lattice(ix + 1, iy + 1, iz), ux), uy),
+      mix(mix(lattice(ix, iy, iz + 1), lattice(ix + 1, iy, iz + 1), ux),
+        mix(lattice(ix, iy + 1, iz + 1), lattice(ix + 1, iy + 1, iz + 1), ux), uy),
+      uz,
+    )
+  }
+  for (let index = 0; index < position.count; index += 1) {
+    vertex.fromBufferAttribute(position, index).normalize()
+    const n = smooth(vertex.x * 1.6 + 3, vertex.y * 1.6 + 7, vertex.z * 1.6 + 1) * 0.55
+      + smooth(vertex.x * 4 + 11, vertex.y * 4 + 5, vertex.z * 4 + 9) * 0.3
+      + smooth(vertex.x * 9 + 2, vertex.y * 9 + 13, vertex.z * 9 + 4) * 0.15
+    vertex.multiplyScalar(0.72 + n * 0.5)
+    position.setXYZ(index, vertex.x, vertex.y, vertex.z)
+  }
+  geometry.computeVertexNormals()
+  rockGeometry = geometry
+  return geometry
+}
+
 function RockInstances({ rocks }: { rocks: RockVisual[] }) {
   const mesh = useRef<InstancedMesh>(null)
 
@@ -366,9 +411,8 @@ function RockInstances({ rocks }: { rocks: RockVisual[] }) {
   }, [rocks])
 
   return (
-    <instancedMesh ref={mesh} args={[undefined, undefined, rocks.length]} receiveShadow>
-      <dodecahedronGeometry args={[1, 0]} />
-      <meshStandardMaterial color="white" vertexColors flatShading roughness={0.94} metalness={0.04} />
+    <instancedMesh ref={mesh} args={[asteroidGeometry(), undefined, rocks.length]} receiveShadow>
+      <meshStandardMaterial color="white" vertexColors flatShading roughness={0.9} metalness={0.08} />
     </instancedMesh>
   )
 }

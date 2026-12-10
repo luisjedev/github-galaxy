@@ -1,6 +1,6 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, type RefObject } from 'react'
-import { HalfFloatType, Vector2, WebGLRenderTarget } from 'three'
+import { HalfFloatType, Vector2, Vector3, WebGLRenderTarget } from 'three'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
@@ -23,6 +23,11 @@ const LensShader = {
     uVignette: { value: 0.32 },
     uGrain: { value: 0.035 },
     uTurbo: { value: 0 },
+    uSun: { value: new Vector2(0.5, 0.5) },
+    uSunOnScreen: { value: 0 },
+    uAspect: { value: 1 },
+    uRaySamples: { value: 24 },
+    uSunColor: { value: new Vector3(1, 0.8, 0.55) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -38,7 +43,23 @@ const LensShader = {
     uniform float uVignette;
     uniform float uGrain;
     uniform float uTurbo;
+    uniform vec2 uSun;
+    uniform float uSunOnScreen;
+    uniform float uAspect;
+    uniform int uRaySamples;
+    uniform vec3 uSunColor;
     varying vec2 vUv;
+
+    vec3 brightPass(vec2 uv) {
+      vec3 c = texture2D(tDiffuse, uv).rgb;
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      return c * smoothstep(0.9, 2.2, l);
+    }
+
+    float disc(vec2 uv, vec2 center, float radius, float softness) {
+      vec2 d = (uv - center) * vec2(uAspect, 1.0);
+      return 1.0 - smoothstep(radius * (1.0 - softness), radius, length(d));
+    }
 
     float hash(vec2 p) {
       vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -65,6 +86,49 @@ const LensShader = {
         color = mix(color, streak / 6.0, 0.65 * uTurbo);
       }
 
+      // Sun visibility: sample the scene at the star so planets occlude it.
+      float visibility = 0.0;
+      if (uSunOnScreen > 0.0) {
+        vec2 px = vec2(0.004 / uAspect, 0.004);
+        float lum = 0.0;
+        lum += dot(texture2D(tDiffuse, uSun).rgb, vec3(0.333));
+        lum += dot(texture2D(tDiffuse, uSun + px).rgb, vec3(0.333));
+        lum += dot(texture2D(tDiffuse, uSun - px).rgb, vec3(0.333));
+        lum += dot(texture2D(tDiffuse, uSun + vec2(px.x, -px.y)).rgb, vec3(0.333));
+        lum += dot(texture2D(tDiffuse, uSun + vec2(-px.x, px.y)).rgb, vec3(0.333));
+        visibility = smoothstep(2.0, 4.5, lum) * uSunOnScreen;
+      }
+
+      if (visibility > 0.001) {
+        // Volumetric light shafts: radial march of the bright pass towards the sun.
+        vec2 delta = (uSun - vUv) / float(uRaySamples) * 0.92;
+        vec2 coord = vUv;
+        float decay = 1.0;
+        vec3 shafts = vec3(0.0);
+        for (int i = 0; i < 48; i++) {
+          if (i >= uRaySamples) break;
+          coord += delta;
+          shafts += brightPass(coord) * decay;
+          decay *= 0.94;
+        }
+        color += shafts / float(uRaySamples) * 0.55 * visibility;
+
+        // Lens flare: ghosts mirrored through the centre and an anamorphic streak.
+        vec2 axis = vec2(0.5) - uSun;
+        vec3 flare = vec3(0.0);
+        flare += vec3(0.35, 0.6, 1.0) * disc(vUv, uSun + axis * 1.35, 0.06, 0.7) * 0.25;
+        flare += vec3(1.0, 0.55, 0.3) * disc(vUv, uSun + axis * 1.75, 0.025, 0.4) * 0.35;
+        flare += vec3(0.5, 1.0, 0.6) * disc(vUv, uSun + axis * 2.3, 0.11, 0.9) * 0.12;
+        flare += vec3(0.8, 0.5, 1.0) * disc(vUv, uSun + axis * 0.6, 0.035, 0.6) * 0.2;
+        // Ring halo around the sun.
+        vec2 sunOffset = (vUv - uSun) * vec2(uAspect, 1.0);
+        float ring = exp(-pow((length(sunOffset) - 0.32) * 28.0, 2.0));
+        flare += vec3(0.4, 0.7, 1.0) * ring * 0.05;
+        float streak = exp(-abs(sunOffset.y) * 260.0) * exp(-abs(sunOffset.x) * 2.6);
+        flare += vec3(0.55, 0.75, 1.0) * streak * 0.9;
+        color += flare * uSunColor * visibility;
+      }
+
       float vignette = 1.0 - uVignette * smoothstep(0.08, 0.72, radial * (1.0 + uTurbo * 0.6));
       color *= vignette;
 
@@ -88,6 +152,8 @@ export function PostEffects({
 }) {
   const { gl, scene, camera, size } = useThree()
   const turbo = useRef(0)
+  const sunProjection = useRef(new Vector3())
+  const sunView = useRef(new Vector3())
 
   const pipeline = useMemo(() => {
     const target = new WebGLRenderTarget(1, 1, {
@@ -98,9 +164,9 @@ export function PostEffects({
     effectComposer.addPass(new RenderPass(scene, camera))
     const bloomPass = new UnrealBloomPass(
       new Vector2(256, 256),
-      quality === 'normal' ? 0.62 : 0.5,
-      0.5,
-      0.92,
+      quality === 'normal' ? 0.5 : 0.42,
+      0.4,
+      1.15,
     )
     effectComposer.addPass(bloomPass)
     const lensPass = new ShaderPass(LensShader)
@@ -133,13 +199,24 @@ export function PostEffects({
     bloom.dispose()
   }, [bloom, composer])
 
-  useFrame(({ clock }, delta) => {
+  useFrame(({ clock, camera: activeCamera, size: viewport }, delta) => {
     const flight = flightRef.current
     const target = isTurboVisualActive(flight, effectsEnabled) ? (reducedMotion ? 0.25 : 1) : 0
     turbo.current = advanceTurboVisualIntensity(turbo.current, target, delta)
     const { composer: activeComposer, lens } = pipelineRef.current
     lens.uniforms.uTime.value = reducedMotion ? 0 : clock.elapsedTime
     lens.uniforms.uTurbo.value = turbo.current
+    // Project the star (world origin) to drive light shafts and lens flare.
+    sunView.current.set(0, 0, 0).applyMatrix4(activeCamera.matrixWorldInverse)
+    sunProjection.current.set(0, 0, 0).project(activeCamera)
+    const sunX = sunProjection.current.x * 0.5 + 0.5
+    const sunY = sunProjection.current.y * 0.5 + 0.5
+    const inFront = sunView.current.z < 0
+    const edge = Math.min(sunX, 1 - sunX, sunY, 1 - sunY)
+    lens.uniforms.uSun.value.set(sunX, sunY)
+    lens.uniforms.uSunOnScreen.value = inFront ? Math.min(1, Math.max(0, (edge + 0.02) / 0.12)) : 0
+    lens.uniforms.uAspect.value = viewport.width / Math.max(1, viewport.height)
+    lens.uniforms.uRaySamples.value = quality === 'normal' ? 32 : 16
     lens.uniforms.uGrain.value = quality === 'normal' ? 0.018 : 0.012
     activeComposer.render(delta)
   }, 1)

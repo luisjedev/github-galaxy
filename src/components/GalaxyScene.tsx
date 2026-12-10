@@ -320,16 +320,17 @@ function SystemScene({
   onCameraTransitionComplete: () => void
 }) {
   const { starAppearance, planets } = system
+  const getThree = useThree((state) => state.get)
 
   useEffect(() => {
     if (!import.meta.env.DEV) return
     // Development-only hook for visual QA scripts (camera placement, captures).
     const debugWindow = window as unknown as Record<string, unknown>
-    debugWindow.__galaxyDebug = { flightRef, system, simulationElapsedSeconds, planetPositionAt }
+    debugWindow.__galaxyDebug = { flightRef, system, simulationElapsedSeconds, planetPositionAt, getThree }
     return () => {
       delete debugWindow.__galaxyDebug
     }
-  }, [flightRef, simulationElapsedSeconds, system])
+  }, [flightRef, getThree, simulationElapsedSeconds, system])
 
   const extent = Math.max(20, orbitalVisual.asteroidBelt.outerRadius)
   const shipAppearance = describeShipAppearance(system)
@@ -348,7 +349,7 @@ function SystemScene({
           every planet shows a crisp day/night terminator. */}
       <pointLight
         color={hsl(starAppearance.coronaHue, 70, 82)}
-        intensity={3.4 * starAppearance.luminosity}
+        intensity={1.8 * starAppearance.luminosity}
         distance={extent * 3}
         decay={0}
       />
