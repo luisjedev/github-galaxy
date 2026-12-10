@@ -223,7 +223,9 @@ const planetFragmentShader = /* glsl */ `
     vec3 r2 = cross(normal, dpdx);
     float det = dot(dpdx, r1);
     vec3 gradient = sign(det) * (dhdx * r1 + dhdy * r2);
-    vec3 bumped = normalize(abs(det) * normal - gradient);
+    vec3 bumpedRaw = abs(det) * normal - gradient;
+    // Guard degenerate derivatives (NaNs would spread through the bloom).
+    vec3 bumped = dot(bumpedRaw, bumpedRaw) > 1e-20 ? normalize(bumpedRaw) : normal;
     vec3 shadingNormal = bumped;
 
     float rawLight = dot(normal, lightDirection);

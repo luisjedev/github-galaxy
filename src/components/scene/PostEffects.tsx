@@ -122,7 +122,8 @@ const LensShader = {
         flare += vec3(0.8, 0.5, 1.0) * disc(vUv, uSun + axis * 0.6, 0.035, 0.6) * 0.2;
         // Ring halo around the sun.
         vec2 sunOffset = (vUv - uSun) * vec2(uAspect, 1.0);
-        float ring = exp(-pow((length(sunOffset) - 0.32) * 28.0, 2.0));
+        float ringDistance = (length(sunOffset) - 0.32) * 28.0;
+        float ring = exp(-ringDistance * ringDistance);
         flare += vec3(0.4, 0.7, 1.0) * ring * 0.05;
         float streak = exp(-abs(sunOffset.y) * 260.0) * exp(-abs(sunOffset.x) * 2.6);
         flare += vec3(0.55, 0.75, 1.0) * streak * 0.9;
