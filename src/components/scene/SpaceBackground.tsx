@@ -42,9 +42,11 @@ const pointVertexShader = /* glsl */ `
     vec4 modelPosition = modelMatrix * vec4(position, 1.0);
     vec4 viewPosition = viewMatrix * modelPosition;
     gl_Position = projectionMatrix * viewPosition;
-    gl_PointSize = max(1.0, aSize * uScale / max(1.0, -viewPosition.z));
+    float pointSize = aSize * uScale / max(1.0, -viewPosition.z);
+    gl_PointSize = max(1.5, pointSize);
     vColor = color;
-    vOpacity = aOpacity * (1.0 + sin(uTime * 0.72 + aPhase) * 0.055 * uMotion);
+    // Sub-pixel points fade instead of crawling between pixels.
+    vOpacity = aOpacity * clamp(pointSize / 1.5, 0.15, 1.0) * (1.0 + sin(uTime * 0.72 + aPhase) * 0.055 * uMotion);
   }
 `
 

@@ -77,13 +77,18 @@ const planetFragmentShader = /* glsl */ `
     );
   }
 
+  // Band-limited fbm: octaves finer than a pixel fade to their mean value so
+  // distant planets do not shimmer while the camera moves.
   float fbm(vec3 p) {
     float value = 0.0;
     float amplitude = 0.5;
+    float footprint = length(fwidth(p));
     for (int i = 0; i < 7; i++) {
       if (i >= uOctaves) break;
-      value += noise(p) * amplitude;
+      float keep = 1.0 - smoothstep(0.3, 0.7, footprint);
+      value += mix(0.5, noise(p), keep) * amplitude;
       p = p * 2.03 + vec3(1.7, 9.2, 5.3);
+      footprint *= 2.03;
       amplitude *= 0.5;
     }
     return value;
@@ -92,11 +97,14 @@ const planetFragmentShader = /* glsl */ `
   float ridged(vec3 p) {
     float value = 0.0;
     float amplitude = 0.55;
+    float footprint = length(fwidth(p));
     for (int i = 0; i < 6; i++) {
       if (i >= uOctaves) break;
       float n = 1.0 - abs(noise(p) * 2.0 - 1.0);
-      value += n * n * amplitude;
+      float keep = 1.0 - smoothstep(0.3, 0.7, footprint);
+      value += mix(0.33, n * n, keep) * amplitude;
       p = p * 2.11 + vec3(3.1, 1.3, 7.7);
+      footprint *= 2.11;
       amplitude *= 0.5;
     }
     return value;
@@ -134,6 +142,9 @@ const planetFragmentShader = /* glsl */ `
     vec3 normal = normalize(vWorldNormal);
     vec3 lightDirection = normalize(-vWorldPosition);
     vec3 viewDirection = normalize(cameraPosition - vWorldPosition);
+    // How much of the unit sphere one pixel covers: drives detail fading.
+    float pixelFootprint = length(fwidth(p));
+    float closeDetail = 1.0 - smoothstep(0.01, 0.05, pixelFootprint);
 
     vec3 albedo;
     float height = 0.0;
@@ -191,7 +202,7 @@ const planetFragmentShader = /* glsl */ `
       // Crystalline: faceted mineral plates with luminous seams.
       vec2 c = cells(sp * 6.0 + warp * 0.8);
       float facet = hash13(floor((sp * 6.0 + warp * 0.8) * 1.0));
-      float seam = 1.0 - smoothstep(0.0, 0.06, c.y - c.x);
+      float seam = (1.0 - smoothstep(0.0, max(0.06, fwidth(c.y - c.x) * 1.5), c.y - c.x)) * mix(0.35, 1.0, closeDetail);
       albedo = mix(uBaseColor, uAccentColor, facet * 0.7 + fbm(sp * 4.0) * 0.3);
       emission = uEmissiveColor * seam * (0.8 + uEmissiveStrength * 3.0);
       height = c.x * 0.6 + facet * 0.4;
@@ -224,7 +235,7 @@ const planetFragmentShader = /* glsl */ `
     // Screen-space bump mapping from the procedural height field.
     vec3 dpdx = dFdx(vWorldPosition);
     vec3 dpdy = dFdy(vWorldPosition);
-    float bump = uBiome == 5 ? 0.0 : uBumpScale;
+    float bump = uBiome == 5 ? 0.0 : uBumpScale * closeDetail;
     float dhdx = dFdx(height) * bump;
     float dhdy = dFdy(height) * bump;
     vec3 r1 = cross(dpdy, normal);
@@ -242,7 +253,9 @@ const planetFragmentShader = /* glsl */ `
     float terminator = smoothstep(-0.12, 0.25, rawLight);
     vec3 halfVector = normalize(lightDirection + viewDirection);
     float shininess = mix(220.0, 12.0, roughness);
-    float spec = pow(max(dot(shadingNormal, halfVector), 0.0), shininess) * specular * terminator;
+    // Wider, dimmer glints when the planet is small on screen (no sparkling).
+    shininess = mix(min(shininess, 24.0), shininess, closeDetail);
+    float spec = pow(max(dot(shadingNormal, halfVector), 0.0), shininess) * specular * terminator * mix(0.45, 1.0, closeDetail);
 
     // Clouds rotate independently and cast soft shadows.
     vec3 cloudPosition = p;
@@ -291,7 +304,7 @@ const planetFragmentShader = /* glsl */ `
     color += emission * nightBoost * (1.0 - clouds * 0.7);
     // City-like lights on inhabited worlds when active.
     if (uBiome <= 1 && uEmissiveStrength > 0.05) {
-      float lights = smoothstep(0.82, 0.95, noise(sp * 120.0)) * smoothstep(0.4, 0.8, fbm(sp * 9.0));
+      float lights = mix(0.08, smoothstep(0.82, 0.95, noise(sp * 120.0)), closeDetail) * smoothstep(0.4, 0.8, fbm(sp * 9.0));
       color += uEmissiveColor * lights * (1.0 - terminator) * uEmissiveStrength * 6.0 * (1.0 - clouds);
     }
 
