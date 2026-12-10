@@ -28,6 +28,8 @@ import { ProceduralCockpit } from './scene/ProceduralCockpit'
 import { ProceduralStar } from './scene/ProceduralStar'
 import { OrbitalRockEnvironment } from './scene/OrbitalDetails'
 import { SpaceBackground } from './scene/SpaceBackground'
+import { PostEffects } from './scene/PostEffects'
+import { SkyEnvironment } from './scene/SkyEnvironment'
 import { hsl } from './scene/visual-utils'
 
 export type CelestialMarkerStatus = 'visible' | 'offscreen' | 'behind'
@@ -318,20 +320,37 @@ function SystemScene({
   onCameraTransitionComplete: () => void
 }) {
   const { starAppearance, planets } = system
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    // Development-only hook for visual QA scripts (camera placement, captures).
+    const debugWindow = window as unknown as Record<string, unknown>
+    debugWindow.__galaxyDebug = { flightRef, system, simulationElapsedSeconds, planetPositionAt }
+    return () => {
+      delete debugWindow.__galaxyDebug
+    }
+  }, [flightRef, simulationElapsedSeconds, system])
+
   const extent = Math.max(20, orbitalVisual.asteroidBelt.outerRadius)
   const shipAppearance = describeShipAppearance(system)
 
   return (
     <>
       <FlightSimulation advanceFlightFrame={advanceFlightFrame} />
-      <color attach="background" args={['#030510']} />
-      <ambientLight intensity={0.24} color="#7181a8" />
-      <hemisphereLight args={['#8096c9', '#130d20', 0.34]} />
+      {settings.cinematicEffects ? (
+        <SkyEnvironment seed={system.starSeed} quality={settings.quality} />
+      ) : (
+        <color attach="background" args={['#030510']} />
+      )}
+      <ambientLight intensity={0.05} color="#7181a8" />
+      <hemisphereLight args={['#8096c9', '#130d20', 0.1]} />
+      {/* The star behaves like a real sun: no falloff inside the system, so
+          every planet shows a crisp day/night terminator. */}
       <pointLight
-        color={hsl(starAppearance.coronaHue, 92, 64)}
-        intensity={48 * starAppearance.luminosity}
-        distance={extent * 2.35}
-        decay={1.45}
+        color={hsl(starAppearance.coronaHue, 70, 82)}
+        intensity={3.4 * starAppearance.luminosity}
+        distance={extent * 3}
+        decay={0}
       />
       <SpaceBackground
         seed={system.starSeed}
@@ -384,6 +403,14 @@ function SystemScene({
         transitionRequested={cameraTransitionRequested}
         onTransitionComplete={onCameraTransitionComplete}
       />
+      {settings.cinematicEffects ? (
+        <PostEffects
+          quality={settings.quality}
+          reducedMotion={settings.reducedMotion}
+          flightRef={flightRef}
+          effectsEnabled={effectsEnabled}
+        />
+      ) : null}
       <OrientationTracker
         system={system}
         flightRef={flightRef}
@@ -503,7 +530,7 @@ export const GalaxyScene = memo(function GalaxyScene({
         }}
         dpr={settings.dpr}
         gl={{
-          antialias: settings.quality === 'normal',
+          antialias: false,
           alpha: false,
           powerPreference: 'high-performance',
         }}

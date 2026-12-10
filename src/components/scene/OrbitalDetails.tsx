@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   AdditiveBlending,
   Color,
@@ -9,6 +9,8 @@ import {
   MeshBasicMaterial,
   Object3D,
   Quaternion,
+  RingGeometry,
+  ShaderMaterial,
   Vector3,
 } from 'three'
 import type {
@@ -23,7 +25,7 @@ import type {
 } from '../../domain/orbital-generation'
 import type { PlanetDescriptor } from '../../domain/github-system'
 import type { VisualQuality } from '../../domain/visual-generation'
-import { colorFromHsl, hsl } from './visual-utils'
+import { colorFromHsl } from './visual-utils'
 
 function orbitalPosition(
   visual: Pick<MoonVisual, 'ascendingNode' | 'inclination' | 'initialPhase' | 'orbitRadius' | 'orbitSpeed'>,
@@ -43,7 +45,15 @@ function orbitalPosition(
   return target
 }
 
-function MoonInstances({ moons, detail }: { moons: MoonVisual[]; detail: 0 | 1 }) {
+function MoonInstances({
+  moons,
+  detail,
+  quality,
+}: {
+  moons: MoonVisual[]
+  detail: 0 | 1
+  quality: VisualQuality
+}) {
   const visuals = useMemo(() => moons.filter((moon) => moon.detail === detail), [detail, moons])
   const mesh = useRef<InstancedMesh>(null)
   const position = useRef(new Vector3())
@@ -86,40 +96,143 @@ function MoonInstances({ moons, detail }: { moons: MoonVisual[]; detail: 0 | 1 }
       receiveShadow
       frustumCulled={false}
     >
-      <icosahedronGeometry args={[1, detail]} />
+      <icosahedronGeometry args={[1, quality === 'normal' ? (detail === 0 ? 3 : 5) : detail + 1]} />
       <meshStandardMaterial
         color="white"
-        roughness={0.9}
-        metalness={0.02}
-        flatShading
+        roughness={0.95}
+        metalness={0}
         vertexColors
       />
     </instancedMesh>
   )
 }
 
-function PlanetaryRings({ ring }: { ring: PlanetaryRingVisual | null }) {
-  if (!ring) return null
+const MAX_RING_BANDS = 8
+
+const ringVertexShader = /* glsl */ `
+  varying vec3 vLocal;
+  varying vec3 vWorldPosition;
+  varying vec3 vWorldNormal;
+  varying vec3 vPlanetCenter;
+  void main() {
+    vLocal = position;
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPosition = worldPosition.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0));
+    vPlanetCenter = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`
+
+const ringFragmentShader = /* glsl */ `
+  uniform float uBandRadius[${MAX_RING_BANDS}];
+  uniform float uBandWidth[${MAX_RING_BANDS}];
+  uniform float uBandOpacity[${MAX_RING_BANDS}];
+  uniform vec3 uBandColor[${MAX_RING_BANDS}];
+  uniform int uBandCount;
+  uniform float uPlanetRadius;
+  uniform float uSeed;
+  varying vec3 vLocal;
+  varying vec3 vWorldPosition;
+  varying vec3 vWorldNormal;
+  varying vec3 vPlanetCenter;
+
+  float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+  }
+
+  float noise1(float x) {
+    float i = floor(x);
+    float f = fract(x);
+    return mix(hash11(i + uSeed), hash11(i + 1.0 + uSeed), f * f * (3.0 - 2.0 * f));
+  }
+
+  void main() {
+    float radius = length(vLocal.xy);
+    float density = 0.0;
+    vec3 color = vec3(0.0);
+    for (int i = 0; i < ${MAX_RING_BANDS}; i++) {
+      if (i >= uBandCount) break;
+      float d = abs(radius - uBandRadius[i]) / max(uBandWidth[i] * 0.5, 0.0001);
+      float band = (1.0 - smoothstep(0.55, 1.0, d)) * uBandOpacity[i];
+      density += band;
+      color += uBandColor[i] * band;
+    }
+    color /= max(density, 0.0001);
+    // Fine ringlets and gaps, independent of the camera distance.
+    float aa = fwidth(radius) * 40.0;
+    float ringlets = mix(noise1(radius * 40.0), 0.5, clamp(aa, 0.0, 1.0));
+    float fine = mix(noise1(radius * 160.0 + 7.0), 0.5, clamp(aa * 4.0, 0.0, 1.0));
+    density *= 0.55 + ringlets * 0.7;
+    density *= 0.75 + fine * 0.5;
+    density = clamp(density * 1.25, 0.0, 0.95);
+    if (density < 0.003) discard;
+
+    vec3 lightDirection = normalize(-vWorldPosition);
+    vec3 viewDirection = normalize(cameraPosition - vWorldPosition);
+    // Planet shadow: does the ray towards the star hit the planet sphere?
+    vec3 toCenter = vPlanetCenter - vWorldPosition;
+    float along = dot(toCenter, lightDirection);
+    float closest = length(toCenter - lightDirection * along);
+    float shadow = along > 0.0 ? smoothstep(uPlanetRadius * 0.92, uPlanetRadius * 1.04, closest) : 1.0;
+    // Rings glow when back-lit (forward scattering) and stay lit edge-on.
+    float forward = pow(max(dot(-viewDirection, lightDirection), 0.0), 6.0);
+    float facing = abs(dot(normalize(vWorldNormal), lightDirection));
+    float light = (0.25 + facing * 0.85 + forward * 1.6) * shadow;
+    vec3 sunlight = vec3(1.0, 0.95, 0.88) * 1.5;
+    vec3 shaded = color * sunlight * light + color * 0.02;
+    gl_FragColor = vec4(shaded, density);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`
+
+function PlanetaryRings({
+  ring,
+  planetRadius,
+}: {
+  ring: PlanetaryRingVisual | null
+  planetRadius: number
+}) {
+  const material = useMemo(() => {
+    if (!ring) return null
+    const bands = ring.bands.slice(0, MAX_RING_BANDS)
+    const pad = <T,>(values: T[], fill: T) =>
+      [...values, ...Array.from({ length: MAX_RING_BANDS - values.length }, () => fill)]
+    return new ShaderMaterial({
+      vertexShader: ringVertexShader,
+      fragmentShader: ringFragmentShader,
+      transparent: true,
+      depthWrite: false,
+      side: DoubleSide,
+      uniforms: {
+        uBandRadius: { value: pad(bands.map((band) => band.radius), 0) },
+        uBandWidth: { value: pad(bands.map((band) => band.width * 1.6), 1) },
+        uBandOpacity: { value: pad(bands.map((band) => band.opacity), 0) },
+        uBandColor: {
+          value: pad(bands.map((band) => colorFromHsl(band.hue, 0.38, 0.66)), new Color()),
+        },
+        uBandCount: { value: bands.length },
+        uPlanetRadius: { value: planetRadius },
+        uSeed: { value: (ring.innerRadius * 1000) % 97 },
+      },
+    })
+  }, [planetRadius, ring])
+  const geometry = useMemo(
+    () => ring ? new RingGeometry(ring.innerRadius * 0.92, ring.outerRadius * 1.08, 160, 1) : null,
+    [ring],
+  )
+  useEffect(() => () => {
+    material?.dispose()
+    geometry?.dispose()
+  }, [geometry, material])
+  if (!ring || !material || !geometry) return null
   return (
-    // Render before additive ship trails and write depth so their transparent
-    // pixels are composited according to distance instead of draw order.
-    <group rotation={[ring.inclination, ring.ascendingNode, 0]} renderOrder={-1}>
-      {ring.bands.map((band) => (
-        <mesh key={`${band.radius}:${band.width}`} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[band.radius, band.width / 2, 4, 72]} />
-          <meshStandardMaterial
-            color={hsl(band.hue, 72, 68)}
-            emissive={hsl(band.hue, 55, 30)}
-            emissiveIntensity={0.16}
-            transparent
-            opacity={band.opacity}
-            depthWrite
-            side={DoubleSide}
-            roughness={0.82}
-            flatShading
-          />
-        </mesh>
-      ))}
+    <group rotation={[ring.inclination, ring.ascendingNode, 0]}>
+      <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry} material={material} renderOrder={2} />
     </group>
   )
 }
@@ -212,9 +325,9 @@ export function PlanetaryCompanions({
 }) {
   return (
     <group name={`orbital-details-${planet.repository.id}`}>
-      <PlanetaryRings ring={visual.ring} />
-      <MoonInstances moons={visual.moons} detail={0} />
-      <MoonInstances moons={visual.moons} detail={1} />
+      <PlanetaryRings ring={visual.ring} planetRadius={planet.radius} />
+      <MoonInstances moons={visual.moons} detail={0} quality={quality} />
+      <MoonInstances moons={visual.moons} detail={1} quality={quality} />
       {quality === 'normal' && visual.moons.length === 1 ? (
         <mesh
           rotation={[Math.PI / 2 + visual.moons[0].inclination, visual.moons[0].ascendingNode, 0]}

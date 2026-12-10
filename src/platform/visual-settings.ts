@@ -7,6 +7,9 @@ export interface VisualSettings {
   quality: VisualQuality
   reducedMotion: boolean
   dpr: [number, number]
+  // Cinematic post-processing and the baked sky need a real GPU; software
+  // renderers (CI, remote desktops) fall back to the lightweight pipeline.
+  cinematicEffects: boolean
 }
 
 function usesSoftwareRenderer(): boolean {
@@ -25,11 +28,23 @@ function usesSoftwareRenderer(): boolean {
   }
 }
 
+function forcedQuality(): VisualQuality | null {
+  try {
+    const requested = new URLSearchParams(window.location.search).get('quality')
+      ?? window.localStorage.getItem('gg-force-quality')
+    return requested === 'normal' || requested === 'reduced' ? requested : null
+  } catch {
+    return null
+  }
+}
+
 export function readVisualSettings(): VisualSettings {
-  const quality = selectVisualQuality({
+  const forced = forcedQuality()
+  const softwareRenderer = forced ? false : usesSoftwareRenderer()
+  const quality = forced ?? selectVisualQuality({
     hardwareConcurrency: navigator.hardwareConcurrency,
     devicePixelRatio: window.devicePixelRatio,
-    softwareRenderer: usesSoftwareRenderer(),
+    softwareRenderer,
   })
   return {
     quality,
@@ -37,5 +52,6 @@ export function readVisualSettings(): VisualSettings {
     dpr: quality === 'normal'
       ? [1, Math.min(2, window.devicePixelRatio)]
       : [1, Math.min(1.5, window.devicePixelRatio)],
+    cinematicEffects: !softwareRenderer,
   }
 }

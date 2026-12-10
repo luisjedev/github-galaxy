@@ -446,7 +446,7 @@ function PulsingShipLights({ accentHue }: { accentHue: number }) {
   useFrame(({ clock }) => {
     const pulse = 0.82 + Math.sin(clock.elapsedTime * 3.4) * 0.18
     if (core.current) core.current.opacity = pulse
-    if (light.current) light.current.intensity = 2.8 + pulse * 1.8
+    if (light.current) light.current.intensity = 0.9 + pulse * 0.6
   })
 
   return (

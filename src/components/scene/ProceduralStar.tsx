@@ -94,7 +94,7 @@ const solarFragmentShader = /* glsl */ `
     float rimHeat = pow(1.0 - facing, 3.0) * 0.28;
     color = color * limbDarkening + uDeepColor * rimHeat;
 
-    gl_FragColor = vec4(color * 1.22, 1.0);
+    gl_FragColor = vec4(color * 1.7, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -139,7 +139,7 @@ export function ProceduralStar({
   const surfaceMaterial = useRef<ShaderMaterial>(null)
   const halo = useRef<Sprite>(null)
   const geometry = useMemo(
-    () => new IcosahedronGeometry(STAR_RADIUS, quality === 'normal' ? 6 : 4),
+    () => new IcosahedronGeometry(STAR_RADIUS, quality === 'normal' ? 28 : 8),
     [quality],
   )
   const haloTexture = useMemo(() => createHaloTexture(), [])
