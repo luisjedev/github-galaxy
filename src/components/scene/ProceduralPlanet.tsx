@@ -1,15 +1,13 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, type RefObject } from 'react'
 import {
   AdditiveBlending,
   BackSide,
-  BufferAttribute,
-  BufferGeometry,
   Color,
+  Euler,
   Group,
   IcosahedronGeometry,
-  InstancedMesh,
-  Object3D,
+  Quaternion,
   ShaderMaterial,
   Vector3,
 } from 'three'
@@ -20,254 +18,90 @@ import {
 import type { PlanetOrbitalVisual } from '../../domain/orbital-generation'
 import {
   generatePlanetVisual,
-  samplePlanetSurface,
   type PlanetVisual,
   type VisualQuality,
 } from '../../domain/visual-generation'
 import { PlanetaryCompanions } from './OrbitalDetails'
-import {
-  colorFromHsl,
-  fresnelFragmentShader,
-  fresnelVertexShader,
-  hsl,
-} from './visual-utils'
+import { createPlanetSurfaceMaterial } from './planet-shader'
+import { colorFromHsl } from './visual-utils'
 
-function createPlanetGeometry(
-  planet: PlanetDescriptor,
-  quality: VisualQuality,
-  visual: PlanetVisual,
-): BufferGeometry {
-  const source = new IcosahedronGeometry(planet.radius, quality === 'normal' ? 2 : 1)
-  const geometry = source.index ? source.toNonIndexed() : source
-  const positions = geometry.getAttribute('position')
-  const colors = new Float32Array(positions.count * 3)
-  const center = new Vector3()
-
-  for (let index = 0; index < positions.count; index += 1) {
-    center.set(positions.getX(index), positions.getY(index), positions.getZ(index)).normalize()
-    const sample = samplePlanetSurface(
-      planet.appearance,
-      [center.x, center.y, center.z],
-      visual.surface,
-    )
-    const displacedRadius = planet.radius * (1 + sample.elevation)
-    positions.setXYZ(
-      index,
-      center.x * displacedRadius,
-      center.y * displacedRadius,
-      center.z * displacedRadius,
-    )
+const atmosphereVertexShader = /* glsl */ `
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPosition;
+  varying vec3 vCenter;
+  void main() {
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPosition = worldPosition.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    vCenter = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
   }
-  positions.needsUpdate = true
+`
 
-  for (let face = 0; face < positions.count / 3; face += 1) {
-    center.set(0, 0, 0)
-    for (let vertex = 0; vertex < 3; vertex += 1) {
-      const index = face * 3 + vertex
-      center.x += positions.getX(index)
-      center.y += positions.getY(index)
-      center.z += positions.getZ(index)
-    }
-    center.normalize()
-    const sample = samplePlanetSurface(
-      planet.appearance,
-      [center.x, center.y, center.z],
-      visual.surface,
-    )
-    const color = colorFromHsl(sample.hue, sample.saturation / 100, sample.lightness / 100)
-    for (let vertex = 0; vertex < 3; vertex += 1) {
-      colors.set([color.r, color.g, color.b], (face * 3 + vertex) * 3)
-    }
+const atmosphereFragmentShader = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uInnerRatio;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPosition;
+  varying vec3 vCenter;
+  void main() {
+    vec3 viewDirection = normalize(cameraPosition - vWorldPosition);
+    vec3 normal = normalize(vWorldNormal);
+    // Back faces of the shell: glow peaks just outside the planet limb.
+    float facing = dot(-normal, viewDirection);
+    float limb = smoothstep(0.0, 1.0 - uInnerRatio, facing) * (1.0 - smoothstep(1.0 - uInnerRatio, 1.0 - uInnerRatio * 0.5, facing));
+    float halo = pow(clamp(facing, 0.0, 1.0), 1.5);
+    vec3 lightDirection = normalize(-vCenter);
+    float day = smoothstep(-0.35, 0.45, dot(-normal, lightDirection) * -1.0 + 0.1);
+    float sunset = exp(-abs(dot(-normal, lightDirection)) * 5.0);
+    vec3 color = uColor * (0.25 + day * 1.4) + vec3(1.0, 0.45, 0.2) * sunset * day * 0.5;
+    float alpha = (halo * 0.6 + limb * 0.4) * uOpacity * (0.12 + day * 0.88);
+    gl_FragColor = vec4(color * alpha, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
-
-  geometry.setAttribute('color', new BufferAttribute(colors, 3))
-  geometry.computeVertexNormals()
-  geometry.computeBoundingSphere()
-  if (geometry !== source) source.dispose()
-  return geometry
-}
-
-function SurfaceFormations({
-  planet,
-  visual,
-}: {
-  planet: PlanetDescriptor
-  visual: PlanetVisual
-}) {
-  const mesh = useRef<InstancedMesh>(null)
-  const { formations } = visual
-  const isRaised = ['facets', 'ridges'].includes(planet.appearance.surfaceFeature)
-  const baseColor = useMemo(
-    () => colorFromHsl(planet.appearance.baseHue, 0.72, 0.42),
-    [planet.appearance.baseHue],
-  )
-  const accentColor = useMemo(
-    () => colorFromHsl(planet.appearance.accentHue, 0.84, 0.62),
-    [planet.appearance.accentHue],
-  )
-
-  useLayoutEffect(() => {
-    if (!mesh.current) return
-    const helper = new Object3D()
-    const normal = new Vector3()
-    const up = new Vector3(0, 1, 0)
-    const instanceColor = new Color()
-
-    formations.forEach((formation, index) => {
-      normal.set(...formation.position).normalize()
-      helper.position.set(...formation.position)
-      helper.quaternion.setFromUnitVectors(up, normal)
-      helper.rotateY(index * 2.399)
-      helper.scale.set(...formation.scale)
-      helper.updateMatrix()
-      mesh.current!.setMatrixAt(index, helper.matrix)
-      instanceColor.copy(baseColor).lerp(accentColor, 0.35 + formation.accentMix * 0.65)
-      mesh.current!.setColorAt(index, instanceColor)
-    })
-    mesh.current.instanceMatrix.needsUpdate = true
-    if (mesh.current.instanceColor) mesh.current.instanceColor.needsUpdate = true
-  }, [accentColor, baseColor, formations])
-
-  return (
-    <instancedMesh
-      ref={mesh}
-      args={[undefined, undefined, formations.length]}
-      castShadow={isRaised}
-      receiveShadow
-    >
-      {isRaised ? (
-        <coneGeometry args={[1, 1, planet.appearance.surfaceFeature === 'facets' ? 4 : 5]} />
-      ) : planet.appearance.surfaceFeature === 'craters' ? (
-        <cylinderGeometry args={[1, 0.82, 0.3, 7]} />
-      ) : (
-        <dodecahedronGeometry args={[1, 0]} />
-      )}
-      <meshStandardMaterial
-        color="white"
-        emissive={hsl(planet.appearance.accentHue, 72, 28)}
-        emissiveIntensity={isRaised ? visual.emissiveStrength * 0.75 : 0.02}
-        roughness={planet.appearance.surfaceFeature === 'facets' ? 0.34 : 0.82}
-        metalness={planet.appearance.surfaceFeature === 'facets' ? 0.28 : 0.02}
-        flatShading
-      />
-    </instancedMesh>
-  )
-}
-
-function SurfacePatches({
-  planet,
-  visual,
-  kind,
-}: {
-  planet: PlanetDescriptor
-  visual: PlanetVisual
-  kind: 'dynamic' | 'emissive'
-}) {
-  const mesh = useRef<InstancedMesh>(null)
-  const patches = useMemo(
-    () => kind === 'dynamic'
-      ? visual.dynamicLayer?.patches ?? []
-      : visual.emissive.patches,
-    [kind, visual.dynamicLayer, visual.emissive.patches],
-  )
-
-  useLayoutEffect(() => {
-    if (!mesh.current) return
-    const helper = new Object3D()
-    const normal = new Vector3()
-    const up = new Vector3(0, 1, 0)
-    for (let index = 0; index < patches.length; index += 1) {
-      const patch = patches[index]
-      normal.set(...patch.direction).normalize()
-      helper.position.copy(normal).multiplyScalar(
-        planet.radius * (kind === 'dynamic' ? 1.024 : 1.036),
-      )
-      helper.quaternion.setFromUnitVectors(up, normal)
-      helper.rotateY(index * 2.399)
-      helper.scale.set(
-        planet.radius * patch.scale,
-        planet.radius * (kind === 'dynamic' ? 0.008 : 0.014),
-        planet.radius * patch.scale * (0.55 + patch.intensity * 0.3),
-      )
-      helper.updateMatrix()
-      mesh.current.setMatrixAt(index, helper.matrix)
-    }
-    mesh.current.instanceMatrix.needsUpdate = true
-  }, [kind, patches, planet.radius])
-
-  if (patches.length === 0) return null
-  const hue = kind === 'dynamic'
-    ? visual.dynamicLayer?.kind === 'clouds' ? 205 : planet.appearance.accentHue
-    : visual.emissive.hue
-  const opacity = kind === 'dynamic' ? visual.dynamicLayer?.opacity ?? 0 : 0.72
-
-  return (
-    <instancedMesh ref={mesh} args={[undefined, undefined, patches.length]} renderOrder={1}>
-      <dodecahedronGeometry args={[1, 0]} />
-      <meshBasicMaterial
-        color={hsl(hue, kind === 'dynamic' ? 62 : 92, kind === 'dynamic' ? 82 : 62)}
-        transparent
-        opacity={opacity}
-        depthWrite={false}
-        blending={kind === 'emissive' ? AdditiveBlending : undefined}
-      />
-    </instancedMesh>
-  )
-}
-
-function IndependentDynamicLayer({
-  planet,
-  visual,
-  simulationElapsedSeconds,
-  reducedMotion,
-}: {
-  planet: PlanetDescriptor
-  visual: PlanetVisual
-  simulationElapsedSeconds: RefObject<number>
-  reducedMotion: boolean
-}) {
-  const layer = useRef<Group>(null)
-  useFrame(() => {
-    if (!layer.current || !visual.dynamicLayer || reducedMotion) return
-    layer.current.rotation.y =
-      planet.initialRotation * -0.43 +
-      simulationElapsedSeconds.current * visual.dynamicLayer.rotationSpeed
-  })
-  if (!visual.dynamicLayer) return null
-  return (
-    <group ref={layer} rotation={[0, planet.initialRotation * -0.43, 0]}>
-      <SurfacePatches planet={planet} visual={visual} kind="dynamic" />
-    </group>
-  )
-}
+`
 
 function PlanetAtmosphere({ planet, visual }: { planet: PlanetDescriptor; visual: PlanetVisual }) {
   const atmosphere = visual.atmosphere
+  const scale = atmosphere ? Math.max(1.045, Math.min(1.12, atmosphere.scale)) : 1
   const material = useMemo(() => {
     if (!atmosphere) return null
     return new ShaderMaterial({
       uniforms: {
-        uColor: { value: colorFromHsl(atmosphere.hue, 0.92, 0.62) },
-        uOpacity: { value: atmosphere.opacity },
+        uColor: { value: colorFromHsl(atmosphere.hue, 0.85, 0.6) },
+        uOpacity: { value: Math.min(1, 0.45 + atmosphere.opacity * 1.6) },
+        uInnerRatio: { value: 1 / scale },
       },
-      vertexShader: fresnelVertexShader,
-      fragmentShader: fresnelFragmentShader,
+      vertexShader: atmosphereVertexShader,
+      fragmentShader: atmosphereFragmentShader,
       transparent: true,
       depthWrite: false,
       side: BackSide,
       blending: AdditiveBlending,
     })
-  }, [atmosphere])
+  }, [atmosphere, scale])
 
   useEffect(() => () => material?.dispose(), [material])
   if (!atmosphere || !material) return null
 
   return (
-    <mesh scale={atmosphere.scale} material={material}>
-      <icosahedronGeometry args={[planet.radius, 3]} />
-    </mesh>
+    <mesh scale={planet.radius * scale} material={material} geometry={unitSphere('atmosphere')} />
   )
 }
+
+const sphereCache = new Map<string, IcosahedronGeometry>()
+function unitSphere(kind: VisualQuality | 'atmosphere'): IcosahedronGeometry {
+  let geometry = sphereCache.get(kind)
+  if (!geometry) {
+    geometry = new IcosahedronGeometry(1, kind === 'normal' ? 22 : kind === 'reduced' ? 6 : 8)
+    sphereCache.set(kind, geometry)
+  }
+  return geometry
+}
+
+const SUNLIGHT = new Color(1.0, 0.95, 0.88).multiplyScalar(1.45)
 
 export function OrbitingPlanet({
   planet,
@@ -285,17 +119,39 @@ export function OrbitingPlanet({
   const orbit = useRef<Group>(null)
   const planetSurface = useRef<Group>(null)
   const visual = useMemo(() => generatePlanetVisual(planet, quality), [planet, quality])
-  const geometry = useMemo(
-    () => createPlanetGeometry(planet, quality, visual),
-    [planet, quality, visual],
+  const surfaceMaterial = useMemo(
+    () => createPlanetSurfaceMaterial(planet, visual, quality, SUNLIGHT, orbitalVisual.ring),
+    [orbitalVisual.ring, planet, quality, visual],
   )
 
-  useEffect(() => () => geometry.dispose(), [geometry])
-  useFrame(() => {
+  const surfaceMaterialRef = useRef(surfaceMaterial)
+  const ringEuler = useRef(new Euler())
+  const ringQuaternion = useRef(new Quaternion())
+  useEffect(() => {
+    surfaceMaterialRef.current = surfaceMaterial
+    return () => surfaceMaterial.dispose()
+  }, [surfaceMaterial])
+  useFrame(({ clock }) => {
     if (!orbit.current || !planetSurface.current) return
     const elapsedSeconds = simulationElapsedSeconds.current
     orbit.current.rotation.y = planetOrbitPhase(planet, elapsedSeconds)
     planetSurface.current.rotation.y = planet.initialRotation + elapsedSeconds * planet.rotationSpeed
+    const uniforms = surfaceMaterialRef.current.uniforms
+    const ring = orbitalVisual.ring
+    const carrier = planetSurface.current.parent
+    if (ring && carrier) {
+      // Ring plane normal in world space (the ring does not spin with the surface).
+      ringEuler.current.set(ring.inclination, ring.ascendingNode, 0)
+      carrier.getWorldQuaternion(ringQuaternion.current)
+      ;(uniforms.uRingNormal.value as Vector3)
+        .set(0, 1, 0)
+        .applyEuler(ringEuler.current)
+        .applyQuaternion(ringQuaternion.current)
+    }
+    uniforms.uTime.value = reducedMotion ? 0 : clock.elapsedTime
+    uniforms.uCloudRotation.value = reducedMotion || !visual.dynamicLayer
+      ? 0
+      : elapsedSeconds * (visual.dynamicLayer.rotationSpeed - planet.rotationSpeed)
   })
 
   return (
@@ -308,26 +164,13 @@ export function OrbitingPlanet({
         <group ref={orbit}>
           <group position={[planet.orbitRadius, 0, 0]}>
             <group ref={planetSurface}>
-              <mesh geometry={geometry} castShadow receiveShadow>
-                <meshStandardMaterial
-                  vertexColors
-                  emissive={hsl(planet.appearance.accentHue, 68, 26)}
-                  emissiveIntensity={visual.emissiveStrength}
-                  roughness={planet.appearance.state === 'archived' ? 0.96 : 0.7}
-                  metalness={planet.appearance.surfaceFeature === 'facets' ? 0.18 : 0.02}
-                  flatShading
-                />
-              </mesh>
-              <SurfaceFormations planet={planet} visual={visual} />
-              <SurfacePatches planet={planet} visual={visual} kind="emissive" />
-              <PlanetAtmosphere planet={planet} visual={visual} />
+              <mesh
+                geometry={unitSphere(quality)}
+                material={surfaceMaterial}
+                scale={planet.radius}
+              />
             </group>
-            <IndependentDynamicLayer
-              planet={planet}
-              visual={visual}
-              simulationElapsedSeconds={simulationElapsedSeconds}
-              reducedMotion={reducedMotion}
-            />
+            <PlanetAtmosphere planet={planet} visual={visual} />
             <PlanetaryCompanions planet={planet} visual={orbitalVisual} quality={quality} />
           </group>
         </group>

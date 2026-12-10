@@ -28,6 +28,8 @@ import { ProceduralCockpit } from './scene/ProceduralCockpit'
 import { ProceduralStar } from './scene/ProceduralStar'
 import { OrbitalRockEnvironment } from './scene/OrbitalDetails'
 import { SpaceBackground } from './scene/SpaceBackground'
+import { PostEffects } from './scene/PostEffects'
+import { SkyEnvironment } from './scene/SkyEnvironment'
 import { hsl } from './scene/visual-utils'
 
 export type CelestialMarkerStatus = 'visible' | 'offscreen' | 'behind'
@@ -76,13 +78,17 @@ function FlightSimulation({
   return null
 }
 
+const BASE_FIELD_OF_VIEW = 64
+
 function FlightCamera({
   flightRef,
   mode,
   transitionRequested,
   onTransitionComplete,
+  reducedMotion,
 }: {
   flightRef: FlightStateRef
+  reducedMotion: boolean
   mode: CameraMode
   transitionRequested: boolean
   onTransitionComplete: () => void
@@ -98,6 +104,8 @@ function FlightCamera({
   const attitudeQuaternion = useRef(new Quaternion())
   const lookMatrix = useRef(new Matrix4())
   const cameraPitch = useRef(0)
+  const speedFeel = useRef(0)
+  const shakeOffset = useRef(new Vector3())
   const transition = useRef<{
     startedAt: number
     position: Vector3
@@ -113,9 +121,28 @@ function FlightCamera({
     }
   }, [camera, mode, transitionRequested])
 
-  useFrame((_, elapsedSeconds) => {
+  useFrame(({ clock, camera: lens }, elapsedSeconds) => {
     const flight = flightRef.current
     const frameSeconds = Math.min(elapsedSeconds, 0.05)
+
+    // Speed sensation: the lens widens with speed and kicks out on turbo.
+    const targetFeel = Math.min(1, Math.abs(flight.speed) / 3) * 0.5 + (flight.turbo && flight.speed > 0 ? 1 : 0)
+    speedFeel.current += (targetFeel - speedFeel.current) * (1 - Math.exp(-3 * frameSeconds))
+    if ('fov' in lens) {
+      const fov = BASE_FIELD_OF_VIEW + (reducedMotion ? 0 : speedFeel.current * 9)
+      if (Math.abs(lens.fov - fov) > 0.01) {
+        lens.fov = fov
+        lens.updateProjectionMatrix()
+      }
+    }
+    // Subtle high-frequency rumble only while boosting.
+    const rumble = reducedMotion ? 0 : Math.max(0, speedFeel.current - 0.5) * 0.0018
+    const time = clock.elapsedTime
+    shakeOffset.current.set(
+      (Math.sin(time * 41.3) + Math.sin(time * 67.1) * 0.5) * rumble,
+      (Math.sin(time * 37.7 + 1.3) + Math.sin(time * 59.3) * 0.5) * rumble,
+      0,
+    )
     const targetPitch = flight.pitch * 0.45
     cameraPitch.current +=
       (targetPitch - cameraPitch.current) * (1 - Math.exp(-4 * frameSeconds))
@@ -186,6 +213,7 @@ function FlightCamera({
       camera.position.copy(desiredPosition.current)
       camera.quaternion.copy(targetQuaternion.current)
     }
+    camera.position.add(shakeOffset.current.applyQuaternion(camera.quaternion))
   }, -40)
 
   return null
@@ -318,20 +346,38 @@ function SystemScene({
   onCameraTransitionComplete: () => void
 }) {
   const { starAppearance, planets } = system
+  const getThree = useThree((state) => state.get)
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    // Development-only hook for visual QA scripts (camera placement, captures).
+    const debugWindow = window as unknown as Record<string, unknown>
+    debugWindow.__galaxyDebug = { flightRef, system, simulationElapsedSeconds, planetPositionAt, getThree }
+    return () => {
+      delete debugWindow.__galaxyDebug
+    }
+  }, [flightRef, getThree, simulationElapsedSeconds, system])
+
   const extent = Math.max(20, orbitalVisual.asteroidBelt.outerRadius)
   const shipAppearance = describeShipAppearance(system)
 
   return (
     <>
       <FlightSimulation advanceFlightFrame={advanceFlightFrame} />
-      <color attach="background" args={['#030510']} />
-      <ambientLight intensity={0.24} color="#7181a8" />
-      <hemisphereLight args={['#8096c9', '#130d20', 0.34]} />
+      {settings.cinematicEffects ? (
+        <SkyEnvironment seed={system.starSeed} quality={settings.quality} />
+      ) : (
+        <color attach="background" args={['#030510']} />
+      )}
+      <ambientLight intensity={0.05} color="#7181a8" />
+      <hemisphereLight args={['#8096c9', '#130d20', 0.1]} />
+      {/* The star behaves like a real sun: no falloff inside the system, so
+          every planet shows a crisp day/night terminator. */}
       <pointLight
-        color={hsl(starAppearance.coronaHue, 92, 64)}
-        intensity={48 * starAppearance.luminosity}
-        distance={extent * 2.35}
-        decay={1.45}
+        color={hsl(starAppearance.coronaHue, 70, 82)}
+        intensity={1.8 * starAppearance.luminosity}
+        distance={extent * 3}
+        decay={0}
       />
       <SpaceBackground
         seed={system.starSeed}
@@ -342,6 +388,7 @@ function SystemScene({
         shootingStarCycleSeconds={orbitalVisual.shootingStarCycleSeconds}
       />
       <ProceduralStar
+        cinematic={settings.cinematicEffects}
         appearance={starAppearance}
         quality={settings.quality}
         reducedMotion={settings.reducedMotion}
@@ -361,6 +408,7 @@ function SystemScene({
       <OrbitalRockEnvironment
         clusters={orbitalVisual.innerClusters}
         belt={orbitalVisual.asteroidBelt}
+        cinematic={settings.cinematicEffects}
       />
       <ProceduralShip
         flightRef={flightRef}
@@ -380,10 +428,19 @@ function SystemScene({
       />
       <FlightCamera
         flightRef={flightRef}
+        reducedMotion={settings.reducedMotion}
         mode={cameraMode}
         transitionRequested={cameraTransitionRequested}
         onTransitionComplete={onCameraTransitionComplete}
       />
+      {settings.cinematicEffects ? (
+        <PostEffects
+          quality={settings.quality}
+          reducedMotion={settings.reducedMotion}
+          flightRef={flightRef}
+          effectsEnabled={effectsEnabled}
+        />
+      ) : null}
       <OrientationTracker
         system={system}
         flightRef={flightRef}
@@ -503,7 +560,7 @@ export const GalaxyScene = memo(function GalaxyScene({
         }}
         dpr={settings.dpr}
         gl={{
-          antialias: settings.quality === 'normal',
+          antialias: false,
           alpha: false,
           powerPreference: 'high-performance',
         }}
