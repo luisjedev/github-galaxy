@@ -121,6 +121,9 @@ describe('generación visual procedural', () => {
     expect(
       selectVisualQuality({ hardwareConcurrency: 16, devicePixelRatio: 1, softwareRenderer: true }),
     ).toBe('reduced')
+    expect(
+      selectVisualQuality({ hardwareConcurrency: 8, devicePixelRatio: 1, mobile: true }),
+    ).toBe('reduced')
 
     const normal = generateSpaceVisual(99, 'normal')
     const reduced = generateSpaceVisual(99, 'reduced')

@@ -26,7 +26,9 @@ export type TeleportPhase = 'idle' | 'charging' | 'jump'
 const TELEPORT_CHARGE_MILLISECONDS = 900
 const TELEPORT_JUMP_MILLISECONDS = 450
 
-const flightKeyByKeyboardKey: Record<string, keyof FlightInput> = {
+type DigitalFlightKey = Exclude<keyof FlightInput, 'turnAxis' | 'altitudeAxis'>
+
+const flightKeyByKeyboardKey: Record<string, DigitalFlightKey> = {
   w: 'forward',
   s: 'reverse',
   a: 'left',
@@ -45,6 +47,23 @@ function updateFlightInput(
   if (!flightKey) return
   if (flightKey === 'turbo') event.preventDefault()
   input[flightKey] = pressed
+}
+
+function mergeFlightInputs(keyboard: FlightInput, touch: FlightInput): FlightInput {
+  const merged: FlightInput = {
+    forward: keyboard.forward || touch.forward,
+    reverse: keyboard.reverse || touch.reverse,
+    left: keyboard.left || touch.left,
+    right: keyboard.right || touch.right,
+    descend: keyboard.descend || touch.descend,
+    ascend: keyboard.ascend || touch.ascend,
+    turbo: keyboard.turbo || touch.turbo,
+  }
+  const keyboardTurns = keyboard.left || keyboard.right
+  const keyboardClimbs = keyboard.ascend || keyboard.descend
+  if (!keyboardTurns && touch.turnAxis) merged.turnAxis = touch.turnAxis
+  if (!keyboardClimbs && touch.altitudeAxis) merged.altitudeAxis = touch.altitudeAxis
+  return merged
 }
 
 export function useFlightControls(
@@ -67,6 +86,7 @@ export function useFlightControls(
   const [atmosphereContact, setAtmosphereContact] = useState<AtmosphereContact | null>(null)
   const atmosphereContactRef = useRef<AtmosphereContact | null>(null)
   const flightInput = useRef<FlightInput>({ ...idleFlightInput })
+  const touchInput = useRef<FlightInput>({ ...idleFlightInput })
   const teleportState = useRef<{ phase: TeleportPhase; startedAt: number }>({
     phase: 'idle',
     startedAt: 0,
@@ -80,6 +100,7 @@ export function useFlightControls(
 
   useEffect(() => {
     flightInput.current = { ...idleFlightInput }
+    touchInput.current = { ...idleFlightInput }
     previousFrameTime.current = performance.now()
     if (controlsBlocked && flightState.current.turbo) {
       const stoppedTurbo = { ...flightState.current, turbo: false }
@@ -121,6 +142,7 @@ export function useFlightControls(
       updateFlightInput(flightInput.current, event, false)
     const handleWindowBlur = () => {
       flightInput.current = { ...idleFlightInput }
+      touchInput.current = { ...idleFlightInput }
     }
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('keyup', handleKeyUp)
@@ -138,6 +160,7 @@ export function useFlightControls(
     teleportState.current = { phase: 'idle', startedAt: 0 }
     setTeleportPhase('idle')
     flightInput.current = { ...idleFlightInput }
+    touchInput.current = { ...idleFlightInput }
     flightState.current = returnedFlight
     setFlight(returnedFlight)
     previousFrameTime.current = performance.now()
@@ -186,7 +209,7 @@ export function useFlightControls(
     previousFrameTime.current = time
     simulationElapsedSeconds.current = elapsedSeconds
     const current = flightState.current
-    const input = flightInput.current
+    const input = mergeFlightInputs(flightInput.current, touchInput.current)
     const hasInput = Object.values(input).some(Boolean)
     const proposedFlight =
       !hasInput &&
@@ -247,6 +270,7 @@ export function useFlightControls(
 
   return {
     experienceRef,
+    touchInput,
     flight,
     flightState,
     advanceFlightFrame,
