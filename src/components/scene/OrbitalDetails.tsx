@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   AdditiveBlending,
   Color,
+  DodecahedronGeometry,
   DoubleSide,
   Group,
   IcosahedronGeometry,
@@ -349,6 +350,11 @@ export function PlanetaryCompanions({
 // Lumpy asteroid mesh: an icosphere displaced by layered value noise, shared
 // by every rock instance (one draw call for the whole belt).
 let rockGeometry: IcosahedronGeometry | null = null
+let liteGeometry: DodecahedronGeometry | null = null
+function liteRockGeometry(): DodecahedronGeometry {
+  liteGeometry ??= new DodecahedronGeometry(1, 0)
+  return liteGeometry
+}
 function asteroidGeometry(): IcosahedronGeometry {
   if (rockGeometry) return rockGeometry
   const geometry = new IcosahedronGeometry(1, 2)
@@ -390,7 +396,7 @@ function asteroidGeometry(): IcosahedronGeometry {
   return geometry
 }
 
-function RockInstances({ rocks }: { rocks: RockVisual[] }) {
+function RockInstances({ rocks, detailed }: { rocks: RockVisual[]; detailed: boolean }) {
   const mesh = useRef<InstancedMesh>(null)
 
   useLayoutEffect(() => {
@@ -411,32 +417,129 @@ function RockInstances({ rocks }: { rocks: RockVisual[] }) {
   }, [rocks])
 
   return (
-    <instancedMesh ref={mesh} args={[asteroidGeometry(), undefined, rocks.length]} receiveShadow>
+    <instancedMesh ref={mesh} args={[detailed ? asteroidGeometry() : liteRockGeometry(), undefined, rocks.length]} receiveShadow>
       <meshStandardMaterial color="white" vertexColors flatShading roughness={0.9} metalness={0.08} />
     </instancedMesh>
   )
 }
 
-function InnerRockCluster({ cluster }: { cluster: InnerRockClusterVisual }) {
+function InnerRockCluster({
+  cluster,
+  detailed,
+}: {
+  cluster: InnerRockClusterVisual
+  detailed: boolean
+}) {
   const group = useRef<Group>(null)
   useFrame(({ clock }) => {
     if (group.current) group.current.rotation.y = clock.elapsedTime * cluster.driftSpeed
   })
   return (
     <group ref={group} position={cluster.center}>
-      <RockInstances rocks={cluster.rocks} />
+      <RockInstances rocks={cluster.rocks} detailed={detailed} />
     </group>
   )
 }
 
-function AsteroidBelt({ belt }: { belt: AsteroidBeltVisual }) {
+function AsteroidBelt({ belt, detailed }: { belt: AsteroidBeltVisual; detailed: boolean }) {
   const group = useRef<Group>(null)
   useFrame(({ clock }) => {
     if (group.current) group.current.rotation.y = clock.elapsedTime * belt.rotationSpeed
   })
   return (
     <group ref={group}>
-      <RockInstances rocks={belt.rocks} />
+      <RockInstances rocks={belt.rocks} detailed={detailed} />
+    </group>
+  )
+}
+
+const beltDustVertexShader = /* glsl */ `
+  varying vec3 vLocal;
+  varying vec3 vWorldPosition;
+  void main() {
+    vLocal = position;
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPosition = worldPosition.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`
+
+const beltDustFragmentShader = /* glsl */ `
+  uniform float uInner;
+  uniform float uOuter;
+  uniform float uTime;
+  varying vec3 vLocal;
+  varying vec3 vWorldPosition;
+
+  float hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+  }
+
+  void main() {
+    float radius = length(vLocal.xy);
+    float angle = atan(vLocal.y, vLocal.x);
+    float width = uOuter - uInner;
+    float across = (radius - uInner) / width;
+    float profile = smoothstep(-0.25, 0.35, across) * (1.0 - smoothstep(0.65, 1.25, across));
+    // Noise sampled on a circle so it wraps seamlessly around the belt.
+    vec2 circle = vec2(cos(angle), sin(angle)) * 9.0;
+    float clumps = noise(circle + across * 2.0 + uTime * 0.01) * 0.6 + noise(circle * 3.1 - across * 5.0) * 0.4;
+    float density = profile * (0.25 + clumps * 0.75) * 0.11;
+    // Dust brightens when it scatters light back towards the camera.
+    vec3 lightDirection = normalize(-vWorldPosition);
+    vec3 viewDirection = normalize(cameraPosition - vWorldPosition);
+    float forward = pow(max(dot(-viewDirection, lightDirection), 0.0), 4.0);
+    vec3 color = vec3(0.75, 0.62, 0.5) * density * (0.6 + forward * 2.5);
+    // Fade when the camera is inside the dust to avoid a flat veil.
+    float cameraDistance = length(cameraPosition - vWorldPosition);
+    color *= smoothstep(1.5, 8.0, cameraDistance);
+    gl_FragColor = vec4(color, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`
+
+function BeltDust({ belt }: { belt: AsteroidBeltVisual }) {
+  const inner = belt.innerRadius - 2.5
+  const outer = belt.outerRadius + 2.5
+  const material = useMemo(() => new ShaderMaterial({
+    vertexShader: beltDustVertexShader,
+    fragmentShader: beltDustFragmentShader,
+    uniforms: {
+      uInner: { value: belt.innerRadius },
+      uOuter: { value: belt.outerRadius },
+      uTime: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    side: DoubleSide,
+  }), [belt.innerRadius, belt.outerRadius])
+  const geometry = useMemo(() => new RingGeometry(inner, outer, 256, 4), [inner, outer])
+  useEffect(() => () => {
+    material.dispose()
+    geometry.dispose()
+  }, [geometry, material])
+  return (
+    <group>
+      {/* Two slightly tilted sheets read as a shallow volume rather than a plane. */}
+      <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry} material={material} renderOrder={-3} />
+      <mesh
+        rotation={[Math.PI / 2 + 0.012, 0, 0.4]}
+        position={[0, 0.35, 0]}
+        geometry={geometry}
+        material={material}
+        renderOrder={-3}
+      />
     </group>
   )
 }
@@ -444,16 +547,19 @@ function AsteroidBelt({ belt }: { belt: AsteroidBeltVisual }) {
 export function OrbitalRockEnvironment({
   clusters,
   belt,
+  cinematic,
 }: {
+  cinematic: boolean
   clusters: InnerRockClusterVisual[]
   belt: AsteroidBeltVisual
 }) {
   return (
     <group>
       {clusters.map((cluster, index) => (
-        <InnerRockCluster key={`${cluster.center.join(':')}:${index}`} cluster={cluster} />
+        <InnerRockCluster key={`${cluster.center.join(':')}:${index}`} cluster={cluster} detailed={cinematic} />
       ))}
-      <AsteroidBelt belt={belt} />
+      <AsteroidBelt belt={belt} detailed={cinematic} />
+      {cinematic ? <BeltDust belt={belt} /> : null}
     </group>
   )
 }

@@ -78,12 +78,15 @@ const LensShader = {
 
       // Radial zoom blur during turbo sells the acceleration.
       if (uTurbo > 0.01) {
+        // Jittered samples hide the stepping of a short radial blur.
+        float jitter = hash(vUv * vec2(811.3, 517.9) + fract(uTime * 3.1));
         vec3 streak = vec3(0.0);
-        for (int i = 1; i <= 6; i++) {
-          float scale = 1.0 - float(i) * 0.012 * uTurbo * smoothstep(0.02, 0.2, radial);
+        for (int i = 0; i < 10; i++) {
+          float t = (float(i) + jitter) / 10.0;
+          float scale = 1.0 - t * 0.075 * uTurbo * smoothstep(0.02, 0.2, radial);
           streak += texture2D(tDiffuse, 0.5 + centered * scale).rgb;
         }
-        color = mix(color, streak / 6.0, 0.65 * uTurbo);
+        color = mix(color, streak / 10.0, 0.7 * uTurbo);
       }
 
       // Sun visibility: sample the scene at the star so planets occlude it.
@@ -124,9 +127,9 @@ const LensShader = {
         vec2 sunOffset = (vUv - uSun) * vec2(uAspect, 1.0);
         float ringDistance = (length(sunOffset) - 0.32) * 28.0;
         float ring = exp(-ringDistance * ringDistance);
-        flare += vec3(0.4, 0.7, 1.0) * ring * 0.05;
-        float streak = exp(-abs(sunOffset.y) * 260.0) * exp(-abs(sunOffset.x) * 2.6);
-        flare += vec3(0.55, 0.75, 1.0) * streak * 0.9;
+        flare += vec3(0.4, 0.7, 1.0) * ring * 0.018;
+        float streak = exp(-abs(sunOffset.y) * 320.0) * exp(-abs(sunOffset.x) * 7.0);
+        flare += vec3(0.55, 0.75, 1.0) * streak * 0.6;
         color += flare * uSunColor * visibility;
       }
 

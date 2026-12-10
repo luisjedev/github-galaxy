@@ -1,5 +1,6 @@
 import { Color, ShaderMaterial, Vector3 } from 'three'
 import type { PlanetDescriptor } from '../../domain/github-system'
+import type { PlanetaryRingVisual } from '../../domain/orbital-generation'
 import type { PlanetVisual, VisualQuality } from '../../domain/visual-generation'
 import { colorFromHsl } from './visual-utils'
 
@@ -19,9 +20,11 @@ const planetVertexShader = /* glsl */ `
   varying vec3 vObjectDirection;
   varying vec3 vWorldNormal;
   varying vec3 vWorldPosition;
+  varying vec3 vPlanetCenter;
 
   void main() {
     vObjectDirection = normalize(position);
+    vPlanetCenter = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
     vec4 worldPosition = modelMatrix * vec4(position, 1.0);
     vWorldPosition = worldPosition.xyz;
     vWorldNormal = normalize(mat3(modelMatrix) * normal);
@@ -45,6 +48,11 @@ const planetFragmentShader = /* glsl */ `
   uniform float uTime;
   uniform float uDesaturate;
   uniform float uBumpScale;
+  uniform vec3 uRingNormal;
+  uniform float uRingInner;
+  uniform float uRingOuter;
+  uniform float uRingOpacity;
+  varying vec3 vPlanetCenter;
 
   varying vec3 vObjectDirection;
   varying vec3 vWorldNormal;
@@ -247,6 +255,23 @@ const planetFragmentShader = /* glsl */ `
       clouds *= uCloudOpacity * cloudAmount;
     }
 
+    // Ring shadow: intersect the ray towards the star with the ring plane.
+    float ringShadow = 0.0;
+    if (uRingOpacity > 0.0) {
+      float denominator = dot(lightDirection, uRingNormal);
+      if (abs(denominator) > 0.0001) {
+        float t = dot(vPlanetCenter - vWorldPosition, uRingNormal) / denominator;
+        if (t > 0.0) {
+          float ringRadius = length(vWorldPosition + lightDirection * t - vPlanetCenter);
+          float band = smoothstep(uRingInner, uRingInner * 1.04, ringRadius) * (1.0 - smoothstep(uRingOuter * 0.97, uRingOuter, ringRadius));
+          float ringlets = 0.7 + 0.3 * sin(ringRadius * 60.0);
+          ringShadow = band * ringlets * uRingOpacity;
+        }
+      }
+    }
+    diffuse *= 1.0 - ringShadow;
+    terminator *= 1.0 - ringShadow * 0.8;
+
     vec3 color = albedo * uLightColor * (diffuse * 0.95 + 0.05 * terminator) * (1.0 - clouds * 0.4);
     color += spec * uLightColor * mix(vec3(1.0), uAtmosphereColor, 0.3) * 1.6;
     color = mix(color, vec3(0.95) * uLightColor * (diffuse * 0.9 + 0.04), clouds);
@@ -282,6 +307,7 @@ export function createPlanetSurfaceMaterial(
   visual: PlanetVisual,
   quality: VisualQuality,
   lightColor: Color,
+  ring: PlanetaryRingVisual | null,
 ): ShaderMaterial {
   const { appearance } = planet
   const seed = appearance.surfaceSeed
@@ -315,6 +341,10 @@ export function createPlanetSurfaceMaterial(
       uTime: { value: 0 },
       uDesaturate: { value: appearance.state === 'archived' ? 0.65 : 0 },
       uBumpScale: { value: planet.radius * 0.05 },
+      uRingNormal: { value: new Vector3(0, 1, 0) },
+      uRingInner: { value: ring ? ring.innerRadius : 0 },
+      uRingOuter: { value: ring ? ring.outerRadius : 0 },
+      uRingOpacity: { value: ring ? 0.55 : 0 },
     },
   })
 }

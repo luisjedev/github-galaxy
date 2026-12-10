@@ -4,9 +4,12 @@ import {
   AdditiveBlending,
   BackSide,
   Color,
+  Euler,
   Group,
   IcosahedronGeometry,
+  Quaternion,
   ShaderMaterial,
+  Vector3,
 } from 'three'
 import {
   planetOrbitPhase,
@@ -117,11 +120,13 @@ export function OrbitingPlanet({
   const planetSurface = useRef<Group>(null)
   const visual = useMemo(() => generatePlanetVisual(planet, quality), [planet, quality])
   const surfaceMaterial = useMemo(
-    () => createPlanetSurfaceMaterial(planet, visual, quality, SUNLIGHT),
-    [planet, quality, visual],
+    () => createPlanetSurfaceMaterial(planet, visual, quality, SUNLIGHT, orbitalVisual.ring),
+    [orbitalVisual.ring, planet, quality, visual],
   )
 
   const surfaceMaterialRef = useRef(surfaceMaterial)
+  const ringEuler = useRef(new Euler())
+  const ringQuaternion = useRef(new Quaternion())
   useEffect(() => {
     surfaceMaterialRef.current = surfaceMaterial
     return () => surfaceMaterial.dispose()
@@ -132,6 +137,17 @@ export function OrbitingPlanet({
     orbit.current.rotation.y = planetOrbitPhase(planet, elapsedSeconds)
     planetSurface.current.rotation.y = planet.initialRotation + elapsedSeconds * planet.rotationSpeed
     const uniforms = surfaceMaterialRef.current.uniforms
+    const ring = orbitalVisual.ring
+    const carrier = planetSurface.current.parent
+    if (ring && carrier) {
+      // Ring plane normal in world space (the ring does not spin with the surface).
+      ringEuler.current.set(ring.inclination, ring.ascendingNode, 0)
+      carrier.getWorldQuaternion(ringQuaternion.current)
+      ;(uniforms.uRingNormal.value as Vector3)
+        .set(0, 1, 0)
+        .applyEuler(ringEuler.current)
+        .applyQuaternion(ringQuaternion.current)
+    }
     uniforms.uTime.value = reducedMotion ? 0 : clock.elapsedTime
     uniforms.uCloudRotation.value = reducedMotion || !visual.dynamicLayer
       ? 0

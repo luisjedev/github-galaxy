@@ -386,7 +386,7 @@ function EngineExhaust({
   const coreMaterial = useExhaustMaterial(
     hsl((accentHue + 28) % 360, 60, 92),
     hsl(accentHue, 100, 62),
-    0.6,
+    0.3,
   )
   const materials = useRef({ outer: outerMaterial, core: coreMaterial })
   useEffect(() => {

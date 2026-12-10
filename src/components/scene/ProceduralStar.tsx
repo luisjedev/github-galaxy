@@ -31,6 +31,7 @@ const solarFragmentShader = /* glsl */ `
   uniform vec3 uDeepColor;
   uniform vec3 uSurfaceColor;
   uniform vec3 uHotColor;
+  uniform float uGranulation;
   varying vec3 vPosition;
   varying vec3 vNormal;
   varying vec3 vViewDirection;
@@ -89,10 +90,13 @@ const solarFragmentShader = /* glsl */ `
 
     float convection = fbm(seededPosition * 3.2 + flow);
     float filaments = fbm(seededPosition * 8.0 + flow * 1.8);
-    float cellsLarge = granulation(seededPosition * 20.0 + flow * 3.0);
-    float cellsFine = granulation(seededPosition * 34.0 - flow * 2.0);
-    float detailFade = 1.0 - smoothstep(0.08, 0.35, fwidth(seededPosition.x * 34.0));
-    float cells = mix(0.7, cellsLarge * 0.65 + cellsFine * 0.35, detailFade);
+    float cells = 0.7;
+    if (uGranulation > 0.5) {
+      float cellsLarge = granulation(seededPosition * 20.0 + flow * 3.0);
+      float cellsFine = granulation(seededPosition * 34.0 - flow * 2.0);
+      float detailFade = 1.0 - smoothstep(0.08, 0.35, fwidth(seededPosition.x * 34.0));
+      cells = mix(0.7, cellsLarge * 0.65 + cellsFine * 0.35, detailFade);
+    }
     float heat = clamp(convection * 0.6 + filaments * 0.22 + cells * 0.28, 0.0, 1.0);
 
     float magneticField = fbm(seededPosition * 1.65 + vec3(uSeed * 0.0007));
@@ -190,7 +194,9 @@ export function ProceduralStar({
   appearance,
   quality,
   reducedMotion,
+  cinematic,
 }: {
+  cinematic: boolean
   appearance: StarAppearance
   quality: VisualQuality
   reducedMotion: boolean
@@ -209,15 +215,16 @@ export function ProceduralStar({
     uDeepColor: { value: colorFromHsl(appearance.accentHue - 6, 1, 0.36) },
     uSurfaceColor: { value: colorFromHsl(appearance.primaryHue, 1, 0.52) },
     uHotColor: { value: colorFromHsl(appearance.coronaHue + 7, 1, 0.74) },
-  }), [appearance])
+    uGranulation: { value: cinematic ? 1 : 0 },
+  }), [appearance, cinematic])
   const coronaUniforms = useMemo(() => ({
     uTime: { value: 0 },
     uSeed: { value: (appearance.facetSeed % 1000) * 0.1 },
-    uInner: { value: 1 / CORONA_SIZE },
+    uInner: { value: 1 / (cinematic ? CORONA_SIZE : 2) },
     uColor: { value: colorFromHsl(appearance.accentHue, 1, 0.5) },
     uHotColor: { value: colorFromHsl(appearance.coronaHue + 10, 1, 0.8) },
     uFlareScale: { value: appearance.flareScale },
-  }), [appearance])
+  }), [appearance, cinematic])
   useEffect(() => () => geometry.dispose(), [geometry])
 
   useFrame(({ clock }, elapsedSeconds) => {
@@ -234,7 +241,11 @@ export function ProceduralStar({
 
   return (
     <group>
-      <mesh scale={STAR_RADIUS * CORONA_SIZE} renderOrder={-1} frustumCulled={false}>
+      <mesh
+        scale={STAR_RADIUS * (cinematic ? CORONA_SIZE : 2)}
+        renderOrder={-1}
+        frustumCulled={false}
+      >
         <planeGeometry args={[2, 2]} />
         <shaderMaterial
           ref={coronaMaterial}

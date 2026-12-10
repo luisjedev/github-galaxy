@@ -78,13 +78,17 @@ function FlightSimulation({
   return null
 }
 
+const BASE_FIELD_OF_VIEW = 64
+
 function FlightCamera({
   flightRef,
   mode,
   transitionRequested,
   onTransitionComplete,
+  reducedMotion,
 }: {
   flightRef: FlightStateRef
+  reducedMotion: boolean
   mode: CameraMode
   transitionRequested: boolean
   onTransitionComplete: () => void
@@ -100,6 +104,8 @@ function FlightCamera({
   const attitudeQuaternion = useRef(new Quaternion())
   const lookMatrix = useRef(new Matrix4())
   const cameraPitch = useRef(0)
+  const speedFeel = useRef(0)
+  const shakeOffset = useRef(new Vector3())
   const transition = useRef<{
     startedAt: number
     position: Vector3
@@ -115,9 +121,28 @@ function FlightCamera({
     }
   }, [camera, mode, transitionRequested])
 
-  useFrame((_, elapsedSeconds) => {
+  useFrame(({ clock, camera: lens }, elapsedSeconds) => {
     const flight = flightRef.current
     const frameSeconds = Math.min(elapsedSeconds, 0.05)
+
+    // Speed sensation: the lens widens with speed and kicks out on turbo.
+    const targetFeel = Math.min(1, Math.abs(flight.speed) / 3) * 0.5 + (flight.turbo && flight.speed > 0 ? 1 : 0)
+    speedFeel.current += (targetFeel - speedFeel.current) * (1 - Math.exp(-3 * frameSeconds))
+    if ('fov' in lens) {
+      const fov = BASE_FIELD_OF_VIEW + (reducedMotion ? 0 : speedFeel.current * 9)
+      if (Math.abs(lens.fov - fov) > 0.01) {
+        lens.fov = fov
+        lens.updateProjectionMatrix()
+      }
+    }
+    // Subtle high-frequency rumble only while boosting.
+    const rumble = reducedMotion ? 0 : Math.max(0, speedFeel.current - 0.5) * 0.0018
+    const time = clock.elapsedTime
+    shakeOffset.current.set(
+      (Math.sin(time * 41.3) + Math.sin(time * 67.1) * 0.5) * rumble,
+      (Math.sin(time * 37.7 + 1.3) + Math.sin(time * 59.3) * 0.5) * rumble,
+      0,
+    )
     const targetPitch = flight.pitch * 0.45
     cameraPitch.current +=
       (targetPitch - cameraPitch.current) * (1 - Math.exp(-4 * frameSeconds))
@@ -188,6 +213,7 @@ function FlightCamera({
       camera.position.copy(desiredPosition.current)
       camera.quaternion.copy(targetQuaternion.current)
     }
+    camera.position.add(shakeOffset.current.applyQuaternion(camera.quaternion))
   }, -40)
 
   return null
@@ -362,6 +388,7 @@ function SystemScene({
         shootingStarCycleSeconds={orbitalVisual.shootingStarCycleSeconds}
       />
       <ProceduralStar
+        cinematic={settings.cinematicEffects}
         appearance={starAppearance}
         quality={settings.quality}
         reducedMotion={settings.reducedMotion}
@@ -381,6 +408,7 @@ function SystemScene({
       <OrbitalRockEnvironment
         clusters={orbitalVisual.innerClusters}
         belt={orbitalVisual.asteroidBelt}
+        cinematic={settings.cinematicEffects}
       />
       <ProceduralShip
         flightRef={flightRef}
@@ -400,6 +428,7 @@ function SystemScene({
       />
       <FlightCamera
         flightRef={flightRef}
+        reducedMotion={settings.reducedMotion}
         mode={cameraMode}
         transitionRequested={cameraTransitionRequested}
         onTransitionComplete={onCameraTransitionComplete}
