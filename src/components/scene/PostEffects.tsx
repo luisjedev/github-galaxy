@@ -1,6 +1,11 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, type RefObject } from 'react'
-import { HalfFloatType, Vector2, Vector3, WebGLRenderTarget } from 'three'
+import {
+  HalfFloatType,
+  Vector2,
+  Vector3,
+  WebGLRenderTarget,
+} from 'three'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
@@ -12,6 +17,45 @@ import {
   isTurboVisualActive,
 } from '../../domain/turbo-visual'
 import type { VisualQuality } from '../../domain/visual-generation'
+
+// A single NaN/Inf pixel from any shader would be spread over the whole frame
+// by the bloom mip chain and the radial blur, flashing the screen black. This
+// pass scrubs invalid values (and clamps extreme HDR) before any blur runs.
+const SanitizeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uProbe: { value: 0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uProbe;
+    varying vec2 vUv;
+    void main() {
+      vec4 color = texture2D(tDiffuse, vUv);
+      // NaN fails every comparison; Inf and overflow fail the upper bound.
+      bool valid = color.r >= 0.0 && color.r < 1e4 && color.g >= 0.0 && color.g < 1e4
+        && color.b >= 0.0 && color.b < 1e4;
+      bool negative = color.r < 0.0 || color.g < 0.0 || color.b < 0.0;
+      if (!valid && !negative) {
+        gl_FragColor = uProbe > 0.5 ? vec4(40.0, 0.0, 40.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+      }
+      color.rgb = max(color.rgb, 0.0);
+      // Soft-compress extreme highlights so sub-pixel sparks (specular glints,
+      // distant lava, stars) cannot flicker the bloom from frame to frame.
+      float luminance = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+      color.rgb *= luminance > 4.0 ? (4.0 + log2(1.0 + luminance - 4.0)) / luminance : 1.0;
+      gl_FragColor = vec4(color.rgb, 1.0);
+    }
+  `,
+}
 
 // Cinematic lens pass applied in linear HDR before tone mapping: radial
 // chromatic aberration (stronger at turbo), vignette and fine film grain.
@@ -93,13 +137,14 @@ const LensShader = {
       float visibility = 0.0;
       if (uSunOnScreen > 0.0) {
         vec2 px = vec2(0.004 / uAspect, 0.004);
+        // Average a small disc so a passing moon dims the flare gradually.
         float lum = 0.0;
-        lum += dot(texture2D(tDiffuse, uSun).rgb, vec3(0.333));
-        lum += dot(texture2D(tDiffuse, uSun + px).rgb, vec3(0.333));
-        lum += dot(texture2D(tDiffuse, uSun - px).rgb, vec3(0.333));
-        lum += dot(texture2D(tDiffuse, uSun + vec2(px.x, -px.y)).rgb, vec3(0.333));
-        lum += dot(texture2D(tDiffuse, uSun + vec2(-px.x, px.y)).rgb, vec3(0.333));
-        visibility = smoothstep(2.0, 4.5, lum) * uSunOnScreen;
+        for (int i = 0; i < 12; i++) {
+          float a = float(i) * 0.5236;
+          float r = i < 6 ? 1.0 : 2.2;
+          lum += min(dot(texture2D(tDiffuse, uSun + vec2(cos(a), sin(a)) * px * r).rgb, vec3(0.333)), 2.0);
+        }
+        visibility = smoothstep(0.35, 1.0, lum / 12.0 / 1.2) * uSunOnScreen;
       }
 
       if (visibility > 0.001) {
@@ -166,12 +211,19 @@ export function PostEffects({
     })
     const effectComposer = new EffectComposer(gl, target)
     effectComposer.addPass(new RenderPass(scene, camera))
+    const sanitizePass = new ShaderPass(SanitizeShader)
+    // `?nanprobe` paints invalid pixels magenta to locate the offending shader.
+    sanitizePass.uniforms.uProbe.value = new URLSearchParams(window.location.search).has('nanprobe') ? 1 : 0
+    effectComposer.addPass(sanitizePass)
     const bloomPass = new UnrealBloomPass(
       new Vector2(256, 256),
       quality === 'normal' ? 0.5 : 0.42,
       0.4,
       1.15,
     )
+    // Soft knee instead of a hard cut: highlights fade into the bloom instead
+    // of popping in and out as they move across pixels.
+    ;(bloomPass.highPassUniforms as { smoothWidth: { value: number } }).smoothWidth.value = 1.2
     effectComposer.addPass(bloomPass)
     const lensPass = new ShaderPass(LensShader)
     effectComposer.addPass(lensPass)
